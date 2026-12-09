@@ -49,7 +49,9 @@ export const { Link, useHref, useIndicators, useLocale, usePref } = createNaviga
 ```
 
 `<Link href="/settings">` on a French page is `/fr/settings` standalone and
-`/id/fr/settings` mounted. `mountPrefix` is `''` when the app runs on its
+`/id/fr/settings` mounted. On a preview of an app with a
+[tenant](/overview/tenants), the tenant goes between the two:
+`/id/acme.org/fr/settings`. `mountPrefix` is `''` when the app runs on its
 own, so the same module works either way; it reads `MONOLITH_MOUNTS`, which
 the monolith inlines into the bundle.
 

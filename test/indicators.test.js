@@ -52,7 +52,7 @@ test('reads params, from a promise or an object', async () => {
   assert.deepEqual(await indicators.flags.read({ flags: 'lang~fr.tz~EST' }), { lang: 'fr', tz: 'EST' })
   assert.deepEqual(
     await indicators.read(Promise.resolve({ locale: 'fr', prefs: '-', flags: 'tz~EST', slug: 'x' })),
-    { locale: 'fr', prefs: {}, flags: { tz: 'EST' } }
+    { tenant: undefined, locale: 'fr', prefs: {}, flags: { tz: 'EST' } }
   )
 })
 
@@ -102,6 +102,7 @@ test('wraps a layout at each level', async () => {
   assert.deepEqual(seen.at(-1), {
     children: 'kids',
     params: { locale: 'en', prefs: '-', flags: 'tz~EST' },
+    tenant: undefined,
     locale: 'en',
     prefs: {},
     flags: { tz: 'EST' },
@@ -154,11 +155,11 @@ test('generates params only for the segments the tree has', () => {
 
 test('reads nothing for a segment the tree does not have', async () => {
   const only = createIndicators({ locales: ['en'], defaultLocale: 'en', segments: ['locale'] })
-  assert.deepEqual(await only.read({ locale: 'en' }), { locale: 'en', prefs: {}, flags: {} })
+  assert.deepEqual(await only.read({ locale: 'en' }), { tenant: undefined, locale: 'en', prefs: {}, flags: {} })
   assert.deepEqual(await only.prefs.read({}), {})
   const seen = []
   await only.layout((props) => seen.push(props))({ children: null, params: { locale: 'en' } })
-  assert.deepEqual(seen[0], { children: null, params: { locale: 'en' }, locale: 'en', prefs: {}, flags: {} })
+  assert.deepEqual(seen[0], { children: null, params: { locale: 'en' }, tenant: undefined, locale: 'en', prefs: {}, flags: {} })
 })
 
 test('keeps a stylesheet indicator out of the segment and lists its link', () => {
@@ -190,7 +191,7 @@ test('serves a site in one language with no locale at all', async () => {
   assert.equal(single.defaultLocale, undefined)
   assert.deepEqual(single.generateStaticParams(), [])
   assert.deepEqual(single.locale.generateStaticParams(), [])
-  assert.deepEqual(await single.read({}), { locale: undefined, prefs: {}, flags: {} })
+  assert.deepEqual(await single.read({}), { tenant: undefined, locale: undefined, prefs: {}, flags: {} })
   assert.equal(await single.locale.read({}), undefined)
   assert.equal(single.href('/about', undefined), '/about')
   assert.equal(single.negotiate('fr'), undefined)
@@ -215,4 +216,69 @@ test('prerenders only the common preference values, and serves the rest on deman
   })
   assert.deepEqual(site.prefs.generateStaticParams(), [{ prefs: '-' }, { prefs: 'theme~dark' }])
   assert.deepEqual(site.prefs.decode('density~compact.theme~light'), { density: 'compact', theme: 'light' })
+})
+
+// ---- tenants -----------------------------------------------------------------
+
+test('reads the tenant\'s hostname from either form of the segment', async () => {
+  const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en', segments: ['tenant', 'locale'] })
+  assert.equal(await site.tenant.read({ tenant: 'host~acme.org' }), 'acme.org')
+  assert.equal(await site.tenant.read(Promise.resolve({ tenant: 'path~acme.org' })), 'acme.org')
+  // anything the rewrites did not write: a path they left alone, the empty
+  // segment, a hostname without its marker
+  for (const tenant of ['acme.org', 'health', 'favicon.ico', '-', 'host~Acme.org', 'path~path~acme.org', undefined]) {
+    await assert.rejects(site.tenant.read({ tenant }), isNotFound, String(tenant))
+  }
+  assert.deepEqual(await site.read({ tenant: 'path~acme.org', locale: 'fr' }), {
+    tenant: 'acme.org',
+    locale: 'fr',
+    prefs: {},
+    flags: {},
+  })
+  const seen = []
+  await site.tenant.layout((props) => seen.push(props))({ children: 'kids', params: { tenant: 'host~acme.org' } })
+  assert.deepEqual(seen[0], { children: 'kids', params: { tenant: 'host~acme.org' }, tenant: 'acme.org' })
+  assert.equal(await indicators.tenant.read({}), undefined)
+  assert.deepEqual(indicators.tenant.generateStaticParams(), [])
+})
+
+test('prerenders only the tenants it is told to, on their own domains', () => {
+  const none = createIndicators({ tenant: true, locales: ['en'], defaultLocale: 'en' })
+  assert.deepEqual(none.generateStaticParams(), [])
+  assert.deepEqual(none.tenant.generateStaticParams(), [])
+  const some = createIndicators({
+    tenant: { prerender: ['acme.org', 'shop.org'] },
+    locales: ['en'],
+    defaultLocale: 'en',
+    segments: ['tenant', 'locale'],
+  })
+  assert.deepEqual(some.tenant.generateStaticParams(), [{ tenant: 'host~acme.org' }, { tenant: 'host~shop.org' }])
+  assert.deepEqual(some.generateStaticParams(), [
+    { tenant: 'host~acme.org', locale: 'en' },
+    { tenant: 'host~shop.org', locale: 'en' },
+  ])
+})
+
+test('builds an href that carries the tenant on a preview, given the page\'s params', () => {
+  const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
+  assert.equal(site.href('/login', 'fr', { tenant: 'path~acme.org', locale: 'fr' }), '/acme.org/fr/login')
+  assert.equal(site.href('/login', 'fr', { tenant: 'host~acme.org', locale: 'fr' }), '/fr/login')
+  assert.equal(site.href('/login', 'fr'), '/fr/login')
+})
+
+test('splits the locale off a preview\'s path, given the page\'s params', () => {
+  const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
+  assert.deepEqual(site.splitLocale('/acme.org/fr/overview', { tenant: 'path~acme.org' }), {
+    locale: 'fr',
+    pathname: '/overview',
+  })
+  assert.deepEqual(site.splitLocale('/fr/overview', { tenant: 'host~acme.org' }), { locale: 'fr', pathname: '/overview' })
+})
+
+test('prerenders the single tenant, and reads it like any other', async () => {
+  const site = createIndicators({ tenant: 'acme.org', locales: ['en'], defaultLocale: 'en', segments: ['tenant', 'locale'] })
+  assert.deepEqual(site.generateStaticParams(), [{ tenant: 'host~acme.org', locale: 'en' }])
+  assert.equal(await site.tenant.read({ tenant: 'host~acme.org' }), 'acme.org')
+  // its links never carry it: it is never in the path
+  assert.equal(site.href('/login', 'en', { tenant: 'host~acme.org' }), '/login')
 })

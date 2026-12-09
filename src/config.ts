@@ -1,8 +1,9 @@
 /**
  * What an app declares, and the normalized form everything else works from.
  *
- * Three things go into the path, in this order: the locale, the preferences
- * and the flags. Locale is a segment of its own. Preferences and flags are
+ * Up to four things go into the path, in this order: the tenant, the locale,
+ * the preferences and the flags. Tenant and locale are segments of their
+ * own. Preferences and flags are
  * each one segment holding `key~value` pairs — see `segments.ts` for the
  * encoding — and both are described the same way; they differ in where they
  * come from by default (a cookie for a preference, a header for a flag) and
@@ -73,21 +74,86 @@ export interface IndicatorDefinition {
 
 export type Definitions = Readonly<Record<string, IndicatorDefinition>>
 
-export type Segment = 'locale' | 'prefs' | 'flags'
+export type Segment = 'tenant' | 'locale' | 'prefs' | 'flags'
+
+/**
+ * One app serving many sites, each on a domain of its own, with the
+ * tenant's hostname as the first segment of the path:
+ *
+ *     acme.org/login                          ->  /host~acme.org/en/-/-/login
+ *     my-app-git-x.vercel.app/acme.org/login  ->  /path~acme.org/en/-/-/login
+ *
+ * On a tenant's own domain a rewrite puts the host into the path. A preview
+ * deployment has no tenant domains, so there the tenant is the first segment
+ * of the public path instead, and links carry it. The marker says which, so
+ * the two are cached apart; see `TENANT_MARKERS`.
+ *
+ * Deployed for one site, the same tree serves a `single` tenant on every
+ * host, previews included, and nothing goes in the path.
+ */
+export interface TenantDefinition {
+  /**
+   * Serve one tenant only, on every host: the same `app/[tenant]/` tree,
+   * deployed for a single site. Every host is that tenant — a preview too,
+   * so nothing goes in the path — and its pages are always prerendered.
+   * `tenant: 'acme.org'` is short for `tenant: { single: 'acme.org' }`.
+   * A deployment sets `FG_TENANT=acme.org` instead, which does the same
+   * without a change to the code.
+   */
+  single?: string
+  /**
+   * Hosts that serve every tenant, each under its hostname in the path:
+   * previews and local development. Every other host is a tenant's own
+   * domain. A `*` stands for one label, so `*.vercel.app` matches
+   * `my-app-git-x.vercel.app`. Defaults to `PREVIEW_HOSTS`; spread it to
+   * add to it. Unused with `single`, where every host is the one tenant.
+   */
+  previewHosts?: readonly string[]
+  /**
+   * The hostnames `generateStaticParams` prerenders. Defaults to none: a
+   * tenant's pages render on their first request and are cached from then
+   * on. Only on its own domain; a preview renders on demand. With `single`,
+   * that tenant alone, whatever this says.
+   *
+   * Like the rest of this config, the list is in the browser bundle, so
+   * every tenant's visitors can read it: list only tenants anyone may know.
+   */
+  prerender?: readonly string[]
+  /**
+   * Top-level paths served without a tenant, besides `_next`: files in
+   * `public/` and routes outside `app/[tenant]/`, which the plugin finds by
+   * itself unless told not to look. The config's `exclude` names paths
+   * under the tenant instead.
+   *
+   * `api` is neither: its tenant comes after it, `/api/acme.org/orders`,
+   * which is where the Pages Router has to serve it from, so an API lives
+   * in `app/api/[tenant]/` or `pages/api/[tenant]/`. Name it here for an API
+   * that is the same for every tenant.
+   */
+  exclude?: readonly string[]
+}
 
 export interface IndicatorsConfig {
   /**
    * Which segments the route tree has. By default all three when there are
-   * locales, and the other two when there are none; a site that expresses
-   * its preferences through stylesheets can do with fewer:
+   * locales, and the other two when there are none, after the tenant when
+   * there is one; a site that expresses its preferences through stylesheets
+   * can do with fewer:
    *
    *     segments: ['locale']      ->  app/[locale]/...
    *     segments: []              ->  app/...
+   *     segments: ['tenant']      ->  app/[tenant]/...
    *
    * An indicator without a `stylesheet` needs its segment, and so do the
-   * locales.
+   * locales and the tenant.
    */
   segments?: readonly Segment[]
+  /**
+   * Serve many sites, one per domain, from this app — see
+   * `TenantDefinition`. `true` takes the defaults; a hostname serves that
+   * one tenant only.
+   */
+  tenant?: boolean | string | TenantDefinition
   /**
    * Every locale the app serves, as it appears in the path: `en`, `fr-CA`.
    * Leave it out for a site in one language: there is then no locale
@@ -117,6 +183,8 @@ export interface IndicatorsConfig {
   /**
    * Top-level paths that are never localized, besides `_next`, `api` and
    * `.well-known`, which never are. An OIDC endpoint served at `/oidc`, say.
+   * With a tenant, the paths just after it: `/oidc` on a tenant's domain is
+   * served from `app/[tenant]/oidc/`.
    */
   exclude?: readonly string[]
 }
@@ -186,9 +254,29 @@ export interface NormalizedStylesheet {
   global: boolean
 }
 
+export interface NormalizedTenant {
+  /** The one tenant every host serves, or undefined when each host is its own. */
+  single: string | undefined
+  /** The preview hosts as given, wildcards and all. */
+  previewHosts: string[]
+  /**
+   * A regular expression any of them matches in full, grouped, so it can be
+   * a `has` or `missing` value as it is: Next anchors a value as `^…$`,
+   * which would bind only the outer alternatives of a bare `a|b`. Empty
+   * when there are none.
+   */
+  previewPattern: string
+  /** The hostnames `generateStaticParams` includes. */
+  prerender: string[]
+  /** Top-level paths served without a tenant, `_next` included. */
+  exclude: string[]
+}
+
 export interface NormalizedConfig {
-  /** The segments the tree has, in path order; `locale`, when there is one, first. */
+  /** The segments the tree has, in path order: `tenant`, then `locale`, when there are. */
   segments: Segment[]
+  /** Undefined for an app that serves one site. */
+  tenant: NormalizedTenant | undefined
   /** Empty for a site in one language, which then has no locale segment. */
   locales: string[]
   defaultLocale: string | undefined
@@ -214,6 +302,69 @@ export const DEFAULT_STYLESHEET = 'default'
 /** Paths Next serves itself, or that never belong to a locale. */
 export const ALWAYS_EXCLUDED = ['_next', 'api', '.well-known'] as const
 
+/** Paths never served under a tenant: Next's own. */
+export const TENANT_EXCLUDED = ['_next'] as const
+
+/**
+ * Where a tenant is the first segment of the public path: local development
+ * (`portless` serves an app at `name.localhost`) and Vercel, whose preview
+ * deployments, and the production deployment's own address, are all
+ * `*.vercel.app`.
+ */
+export const PREVIEW_HOSTS = ['localhost', '*.localhost', '127.0.0.1', '[::1]', '*.vercel.app'] as const
+
+/**
+ * What a tenant segment starts with. `host~` where the public URL leaves the
+ * tenant out — a tenant's own domain, or the one tenant a deployment serves
+ * — and `path~` where it is the first segment of the public path, on a
+ * preview, so that links carry it there and the two are cached apart.
+ *
+ * Only the rewrites write a marker, and `read` refuses a segment without
+ * one, so a path the rewrites leave alone — `/health/…` beside
+ * `app/[tenant]/` — never reaches a tenant's pages. Nothing percent-encodes
+ * `~`.
+ */
+export const TENANT_MARKERS = { host: 'host~', path: 'path~' } as const
+
+/**
+ * The environment variable that deploys an app with a tenant segment for
+ * one tenant, as `tenant.single` does, without a change to its code.
+ */
+export const TENANT_ENV = 'FG_TENANT'
+
+/**
+ * `FG_TENANT`, where there is an environment to read. Only the server needs
+ * it — the rewrites and `generateStaticParams` — so a browser bundle, which
+ * never has it, is not missing anything: links follow the route's segment.
+ */
+const tenantFromEnvironment = (): string | undefined => {
+  const value = typeof process === 'undefined' ? undefined : process.env?.FG_TENANT
+  return value === '' ? undefined : value
+}
+
+const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+const HOSTNAME = new RegExp(`^(?=.{1,253}$)${LABEL}(?:\\.${LABEL})*$`)
+const HOST_PATTERN = new RegExp(`^(?:\\*|${LABEL})(?:\\.(?:\\*|${LABEL}))*$|^\\[[0-9a-f:.]+\\]$`)
+
+/**
+ * Whether a value is a hostname as Next hands it to a `has` condition:
+ * lowercase, without a port, without a trailing dot. Anything else is not
+ * the canonical form of a tenant.
+ */
+export const isHostname = (value: unknown): value is string =>
+  typeof value === 'string' && HOSTNAME.test(value)
+
+/** A preview host as a regular expression: a `*` is one label, anything else literal. */
+const hostPattern = (host: string): string =>
+  // Next cuts the host at its first colon before a condition sees it, so of
+  // an IPv6 literal such as `[::1]:3000` all it has is `[`.
+  host.startsWith('[')
+    ? '\\['
+    : host
+        .split('.')
+        .map((label) => (label === '*' ? '[a-z0-9-]+' : escapeRegExp(label)))
+        .join('\\.')
+
 /** How long a locale or preference cookie lives, in seconds. */
 export const ONE_YEAR = 60 * 60 * 24 * 365
 
@@ -226,6 +377,9 @@ export const ONE_YEAR = 60 * 60 * 24 * 365
 const KEY = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const VALUE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const LOCALE = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+
+/** Every segment, in path order. */
+const SEGMENTS: readonly Segment[] = ['tenant', 'locale', 'prefs', 'flags']
 
 /** Same escaping Next applies to literal route parts. */
 export const escapeRegExp = (value: string): string =>
@@ -410,12 +564,94 @@ export const normalizeHardFlags = (
     })
     .sort((a, b) => compareKeys(a.key, b.key))
 
+/** A list from the config, refused when it is anything else: a string would be spread into its characters. */
+const list = <T>(name: string, value: readonly T[] | undefined): T[] => {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new Error(`${name} must be a list.`)
+  return [...value]
+}
+
+const singleSegments = (name: string, entries: readonly string[]): void => {
+  for (const entry of entries) {
+    if (typeof entry !== 'string' || entry === '' || entry.includes('/')) {
+      throw new Error(
+        `${name} entry ${JSON.stringify(entry)} must be a single path segment, such as "oidc".`
+      )
+    }
+  }
+}
+
+const normalizeTenant = (tenant: IndicatorsConfig['tenant']): NormalizedTenant | undefined => {
+  if (tenant === undefined || tenant === false) return undefined
+  if (
+    tenant !== true &&
+    typeof tenant !== 'string' &&
+    (!tenant || typeof tenant !== 'object' || Array.isArray(tenant))
+  ) {
+    throw new Error('tenant must be true, false, a hostname or an object.')
+  }
+  const definition: TenantDefinition =
+    tenant === true ? {} : typeof tenant === 'string' ? { single: tenant } : tenant
+
+  if (definition.single !== undefined && !isHostname(definition.single)) {
+    throw new Error(`tenant.single ${JSON.stringify(definition.single)} is not a lowercase hostname.`)
+  }
+  const deployed = tenantFromEnvironment()
+  if (deployed !== undefined && !isHostname(deployed)) {
+    throw new Error(`${TENANT_ENV} ${JSON.stringify(deployed)} is not a lowercase hostname.`)
+  }
+  if (deployed !== undefined && definition.single !== undefined && deployed !== definition.single) {
+    throw new Error(
+      `${TENANT_ENV} is ${JSON.stringify(deployed)}, but tenant.single is ${JSON.stringify(definition.single)}.`
+    )
+  }
+  const single = definition.single ?? deployed
+
+  const previewHosts =
+    definition.previewHosts === undefined
+      ? [...PREVIEW_HOSTS]
+      : list('tenant.previewHosts', definition.previewHosts)
+  for (const host of previewHosts) {
+    if (typeof host !== 'string' || !HOST_PATTERN.test(host)) {
+      throw new Error(
+        `tenant.previewHosts has ${JSON.stringify(host)}, which is not a lowercase hostname. ` +
+          'A "*" may stand for one label, as in "*.vercel.app"; leave the port out.'
+      )
+    }
+  }
+
+  const prerender = list('tenant.prerender', definition.prerender)
+  for (const host of prerender) {
+    if (!isHostname(host)) {
+      throw new Error(
+        `tenant.prerender has ${JSON.stringify(host)}, which is not a lowercase hostname.`
+      )
+    }
+  }
+
+  const exclude = [...TENANT_EXCLUDED, ...list('tenant.exclude', definition.exclude)]
+  singleSegments('tenant.exclude', exclude)
+
+  return {
+    single,
+    previewHosts,
+    previewPattern:
+      // A trailing dot names the same host, as on a tenant's own domain.
+      previewHosts.length === 0 ? '' : `(?:(?:${previewHosts.map(hostPattern).join('|')})\\.?)`,
+    // The one tenant is always built ahead, and no other: no host serves one.
+    prerender: single === undefined ? [...new Set(prerender)] : [single],
+    exclude: [...new Set(exclude)],
+  }
+}
+
 /** Check a config and fill in its defaults. Throws on anything that would misroute. */
 export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
   if (!config || typeof config !== 'object') throw new Error('createIndicators needs a config.')
 
+  const tenant = normalizeTenant(config.tenant)
+
   const hasLocales = config.locales !== undefined
-  const locales = [...(config.locales ?? [])]
+  const locales = list('locales', config.locales)
   if (hasLocales && locales.length === 0) {
     throw new Error('locales must list at least one locale, or be left out.')
   }
@@ -452,11 +688,16 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
   }
 
   const wanted = [
-    ...(config.segments ?? (hasLocales ? ['locale', 'prefs', 'flags'] : ['prefs', 'flags'])),
+    ...(config.segments ?? [
+      ...(tenant ? ['tenant'] : []),
+      ...(hasLocales ? ['locale', 'prefs', 'flags'] : ['prefs', 'flags']),
+    ]),
   ]
   for (const segment of wanted) {
-    if (segment !== 'locale' && segment !== 'prefs' && segment !== 'flags') {
-      throw new Error(`segments may hold "locale", "prefs" and "flags", not ${JSON.stringify(segment)}.`)
+    if (!SEGMENTS.includes(segment as Segment)) {
+      throw new Error(
+        `segments may hold "tenant", "locale", "prefs" and "flags", not ${JSON.stringify(segment)}.`
+      )
     }
   }
   if (hasLocales && !wanted.includes('locale')) {
@@ -465,9 +706,13 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
   if (!hasLocales && wanted.includes('locale')) {
     throw new Error('segments has a locale segment, but no locales are given.')
   }
-  const segments: Segment[] = (['locale', 'prefs', 'flags'] as const).filter((segment) =>
-    wanted.includes(segment)
-  )
+  if (tenant && !wanted.includes('tenant')) {
+    throw new Error('tenant is given, but segments leaves the tenant segment out.')
+  }
+  if (!tenant && wanted.includes('tenant')) {
+    throw new Error('segments has a tenant segment, but tenant is not given.')
+  }
+  const segments: Segment[] = SEGMENTS.filter((segment) => wanted.includes(segment))
 
   const prefs = normalizeIndicators('prefs', config.prefs)
   const flags = normalizeIndicators('flags', config.flags)
@@ -480,17 +725,20 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
     }
   }
 
-  const exclude = [...ALWAYS_EXCLUDED, ...(config.exclude ?? [])]
-  for (const entry of exclude) {
-    if (typeof entry !== 'string' || entry === '' || entry.includes('/')) {
-      throw new Error(
-        `exclude entry ${JSON.stringify(entry)} must be a single path segment, such as "oidc".`
-      )
-    }
-  }
+  const exclude = [...ALWAYS_EXCLUDED, ...list('exclude', config.exclude)]
+  singleSegments('exclude', exclude)
   for (const locale of locales) {
     if (exclude.includes(locale)) {
       throw new Error(`${JSON.stringify(locale)} is both a locale and excluded.`)
+    }
+    // On a tenant's domain a public path starts with the locale.
+    if (tenant?.exclude.includes(locale)) {
+      throw new Error(`${JSON.stringify(locale)} is both a locale and in tenant.exclude.`)
+    }
+  }
+  for (const entry of tenant?.exclude ?? []) {
+    if (Object.values(TENANT_MARKERS).some((marker) => entry.startsWith(marker))) {
+      throw new Error(`tenant.exclude entry ${JSON.stringify(entry)} would be taken for a tenant.`)
     }
   }
 
@@ -521,6 +769,7 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
 
   return {
     segments,
+    tenant,
     locales,
     defaultLocale: config.defaultLocale,
     localePrefix: config.localePrefix ?? 'as-needed',

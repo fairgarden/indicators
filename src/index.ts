@@ -8,24 +8,40 @@ export type {
   NormalizedHardFlag,
   NormalizedIndicator,
   NormalizedStylesheet,
+  NormalizedTenant,
   NormalizedValue,
   Segment,
   SourceType,
+  TenantDefinition,
   Values,
 } from './config.ts'
 export {
   ALWAYS_EXCLUDED,
   DEFAULT_STYLESHEET,
+  isHostname,
   normalizeHardFlags,
+  PREVIEW_HOSTS,
   stylesheetFile,
+  TENANT_ENV,
+  TENANT_EXCLUDED,
+  TENANT_MARKERS,
 } from './config.ts'
 
-export type { Href } from './hrefs.ts'
-export { localizeHref, localizePath, mountHref } from './hrefs.ts'
+export type { Href, Tenant } from './hrefs.ts'
+export {
+  decodeTenant,
+  linkHref,
+  localizeHref,
+  localizePath,
+  mountHref,
+  tenantHref,
+  tenantPath,
+} from './hrefs.ts'
 
 export type {
   Chosen,
   CurrentLocale,
+  CurrentTenant,
   Flags,
   Indicators,
   LayoutProps,
@@ -54,6 +70,7 @@ export { EMPTY_SEGMENT } from './segments.ts'
 
 export type {
   ClientHintOptions,
+  Exclusions,
   HardFlagRewrites,
   Has,
   Header,
@@ -69,4 +86,5 @@ export {
   stylesheetHeaders,
   stylesheetPreloadHeaders,
   stylesheetRewrites,
+  tenantRewrites,
 } from './routes.ts'

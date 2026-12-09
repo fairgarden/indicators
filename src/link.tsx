@@ -11,9 +11,10 @@ import {
   type MouseEvent,
 } from 'react'
 import { ONE_YEAR, type IndicatorsConfig, type NormalizedValue } from './config.ts'
-import { localizeHref, mountHref, splitLocale, type Href } from './hrefs.ts'
+import { decodeTenant, linkHref, splitLocale, type Href } from './hrefs.ts'
 import type {
   CurrentLocale,
+  CurrentTenant,
   Flags,
   Indicators,
   Locale,
@@ -51,9 +52,10 @@ import type {
 export interface NavigationOptions {
   /**
    * The prefix the app is mounted at inside a monolith, applied after the
-   * locale: `/settings` in French becomes `/fr/settings`, then
-   * `/id/fr/settings`. Pass `mountPrefix(packageName)` from
-   * `@fairgarden/monolith/link`; it is `''` when the app runs on its own.
+   * locale, and after the tenant on a preview host: `/settings` in French
+   * becomes `/fr/settings`, then `/id/fr/settings`. Pass
+   * `mountPrefix(packageName)` from `@fairgarden/monolith/link`; it is `''`
+   * when the app runs on its own.
    */
   mount?: string
   /**
@@ -81,8 +83,16 @@ export type LinkProps<C extends IndicatorsConfig> = Omit<NextLinkProps, 'locale'
   remember?: boolean
 }
 
+/** What `useIndicators` gives: `Resolved`, with a tenant that may be missing. */
+export type ClientResolved<C extends IndicatorsConfig> = Omit<Resolved<C>, 'tenant'> & {
+  tenant: CurrentTenant<C> | undefined
+}
+
 export interface Navigation<C extends IndicatorsConfig> {
-  /** A `next/link` whose hrefs carry the locale, and the mount when there is one. */
+  /**
+   * A `next/link` whose hrefs carry the locale, the tenant on a preview
+   * host, and the mount when there is one.
+   */
   Link: (props: LinkProps<C>) => React.JSX.Element
   /**
    * The locale the page is in, or the default outside the locale tree;
@@ -95,8 +105,12 @@ export interface Navigation<C extends IndicatorsConfig> {
    * user there next time.
    */
   useSetLocale: () => (locale: Locale<C>) => void
-  /** The locale, preferences and flags the page was rendered for. */
-  useIndicators: () => Resolved<C>
+  /**
+   * The tenant, locale, preferences and flags the page was rendered for.
+   * Outside the tenant tree — a preview's root, a global not-found page —
+   * there is no tenant, and `tenant` is undefined.
+   */
+  useIndicators: () => ClientResolved<C>
   /**
    * A function building the href `Link` would, for `router.push` and
    * anywhere else a path ends up as a string.
@@ -189,11 +203,14 @@ export const createNavigation = <C extends IndicatorsConfig>(
     return (indicators.isLocale(locale) ? locale : indicators.defaultLocale) as CurrentLocale<C>
   }
 
-  const useIndicators = (): Resolved<C> => {
+  const useIndicators = (): ClientResolved<C> => {
     const params = useParams<Record<string, string | string[]>>()
     return useMemo(() => {
       const locale = params?.locale
       return {
+        tenant: (config.tenant ? decodeTenant(params?.tenant)?.host : undefined) as
+          | CurrentTenant<C>
+          | undefined,
         locale: (indicators.isLocale(locale)
           ? locale
           : indicators.defaultLocale) as CurrentLocale<C>,
@@ -205,10 +222,13 @@ export const createNavigation = <C extends IndicatorsConfig>(
 
   const useHref = () => {
     const current = useLocale()
+    // As the route has it: marked when it came from the path, on a preview
+    // host, which is when links have to carry it.
+    const tenant = asString(useParams<Record<string, string | string[]>>()?.tenant)
     return useCallback(
       <T extends Href>(href: T, locale: Locale<C> | undefined = current): T =>
-        mountHref(localizeHref(config, href, locale), mount),
-      [current]
+        linkHref(config, href, { locale, tenantSegment: tenant, mount }),
+      [current, tenant]
     )
   }
 
@@ -240,24 +260,26 @@ export const createNavigation = <C extends IndicatorsConfig>(
     const router = useRouter()
     const pathname = usePathname()
     const toHref = useHref()
+    const tenant = asString(useParams<Record<string, string | string[]>>()?.tenant)
     return useCallback(
       (locale: Locale<C>) => {
         if (config.locales.length === 0) {
           throw new Error('useSetLocale: this site has no locales.')
         }
         rememberLocale(locale)
-        // `usePathname` is the public URL: the mount, the locale prefix if
-        // any, and the page. Keep the page, and let the href carry the rest.
+        // `usePathname` is the public URL: the mount, the tenant on a
+        // preview host, the locale prefix if any, and the page. Keep the
+        // page, and let the href carry the rest.
         const current = pathname ?? '/'
         const unmounted =
           mount && (current === mount || current.startsWith(`${mount}/`))
             ? current.slice(mount.length) || '/'
             : current
-        const { pathname: page } = splitLocale(config, unmounted)
+        const { pathname: page } = splitLocale(config, unmounted, tenant)
         const rest = typeof location === 'undefined' ? '' : `${location.search}${location.hash}`
         router.push(toHref(`${page}${rest}`, locale))
       },
-      [pathname, router, toHref]
+      [pathname, router, toHref, tenant]
     )
   }
 

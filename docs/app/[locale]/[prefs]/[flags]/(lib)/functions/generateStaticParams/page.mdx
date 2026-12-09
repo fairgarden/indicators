@@ -4,6 +4,7 @@ The variants to prerender, ready to export from a layout or page.
 
 ```ts
 indicators.generateStaticParams(): { locale: string; prefs: string; flags: string }[]
+indicators.tenant.generateStaticParams(): { tenant: string }[]
 indicators.locale.generateStaticParams(): { locale: string }[]
 indicators.prefs.generateStaticParams(): { prefs: string }[]
 indicators.flags.generateStaticParams(): { flags: string }[]
@@ -18,7 +19,9 @@ export const generateStaticParams = indicators.generateStaticParams
 ```
 
 The combined form lists every locale against every preference segment
-against every flag segment. The per-level forms list one segment each, for a
+against every flag segment, and with a [tenant](/overview/tenants), each of
+those for every hostname in `tenant.prerender`. With none listed it is
+empty, and every page renders on its first request. The per-level forms list one segment each, for a
 layout at that level.
 
 ## What a segment list holds

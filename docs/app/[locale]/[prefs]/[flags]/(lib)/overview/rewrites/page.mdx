@@ -23,6 +23,10 @@ For `locales: ['en', 'fr']`, a `theme` preference and a `tz` flag:
 4  /:locale/:prefs/-.:flags/:path*  -> /:locale/:prefs/:flags/:path*
 ```
 
+With a [tenant](/overview/tenants), a step 0 comes first. It puts the host
+in front of the path, or on a preview host marks the tenant already there,
+and every later step works on what follows the tenant.
+
 Step 3 is one rewrite per value. Keys are visited in sorted order, so the
 pairs come out sorted, and each rewrite's source refuses a segment that
 already has its key, so the first value whose pattern matches wins. The
@@ -50,6 +54,13 @@ A path that starts with a locale gets no locale. A path that starts with
 A route group or a parallel slot at the top of `app/` could hold anything, so
 those are not inspected; name what they serve in `exclude`.
 
+With a [tenant](/overview/tenants), all of that is served without one: no
+tenant is put in front of it, on either kind of host. The same look at the
+top of `app/[tenant]/` finds what is served under the tenant without a
+locale, and the config's `exclude`, with `.well-known`, names paths there.
+An API's tenant goes after `/api` instead; see
+[An API](/overview/tenants#an-api).
+
 `beforeFiles` runs before the filesystem is checked, which is exactly why
 this matters: a rewrite that caught `/favicon.ico` would send it to
 `/en/-/-/favicon.ico`, and nothing is there.
@@ -74,9 +85,12 @@ that is the [proxy's](/overview/locales) call.
 [Hard flags](/overview/hard-flags) add three kinds of step. After the
 chain, still in `beforeFiles`: a public path whose first segment names a
 hard flag is quarantined behind an empty segment, then each flag whose
-cookie or header matches injects its segment after the flags. And in
-`fallback`, applied only once no route matched: one strip per flag, so a
-page with no version under the segment is served without it.
+cookie or header matches injects its segment after the flags. In
+`afterFiles`, once no file or static route served it: a path the chain
+left alone with a hard flag's name where the hard segment goes gets an empty
+segment in front of that name. And in `fallback`, applied only once no
+route matched: one strip per flag, so a page with no version under the
+segment is served without it.
 
 ## Order
 

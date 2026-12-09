@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react'
 import {
   normalizeConfig,
+  TENANT_MARKERS,
   type Definitions,
   type IndicatorsConfig,
   type NormalizedConfig,
   type Segment,
+  type TenantDefinition,
   type Values,
 } from './config.ts'
-import { localizeHref, splitLocale, type Href } from './hrefs.ts'
+import { decodeTenant, linkHref, splitLocale, type Href } from './hrefs.ts'
 import { negotiateLocale } from './negotiate.ts'
 import { decodeSegment, encodeSegment, staticSegments } from './segments.ts'
 
@@ -50,6 +52,25 @@ export type CurrentLocale<C extends IndicatorsConfig> = HasLocale<C> extends tru
   ? Locale<C>
   : undefined
 
+/**
+ * Whether a `tenant` setting gives a tenant segment. Distributes, so a
+ * widened `boolean` is `boolean`: maybe.
+ */
+type TenantPresent<T> = T extends true | string | TenantDefinition ? true : false
+
+/** Whether the config has a tenant segment: `true`, `false`, or `boolean` when it depends. */
+type HasTenant<C extends IndicatorsConfig> = TenantPresent<C['tenant']>
+
+/**
+ * The hostname of the tenant a page is for; undefined for an app that serves
+ * one site, and either when the config does not say which at compile time.
+ */
+export type CurrentTenant<C extends IndicatorsConfig> = [HasTenant<C>] extends [true]
+  ? string
+  : [HasTenant<C>] extends [false]
+    ? undefined
+    : string | undefined
+
 /** Every preference's key, stylesheet-backed ones included, for `usePref`. */
 export type PrefKey<C extends IndicatorsConfig> = C['prefs'] extends Definitions
   ? keyof C['prefs'] & string
@@ -62,9 +83,12 @@ type HasSegment<C extends IndicatorsConfig, S extends 'prefs' | 'flags'> =
   C['segments'] extends readonly (infer T)[] ? (S extends T ? true : false) : true
 
 /** What the combined `generateStaticParams` returns: a key per segment the tree has. */
-export type StaticParams<C extends IndicatorsConfig> = (HasLocale<C> extends true
-  ? { locale: Locale<C> }
-  : Record<never, never>) &
+export type StaticParams<C extends IndicatorsConfig> = ([HasTenant<C>] extends [true]
+  ? { tenant: string }
+  : [HasTenant<C>] extends [false]
+    ? Record<never, never>
+    : { tenant?: string }) &
+  (HasLocale<C> extends true ? { locale: Locale<C> } : Record<never, never>) &
   (HasSegment<C, 'prefs'> extends true ? { prefs: string } : Record<never, never>) &
   (HasSegment<C, 'flags'> extends true ? { flags: string } : Record<never, never>)
 
@@ -115,6 +139,7 @@ export interface SegmentLevel<Param extends string, Value, Extra>
 }
 
 export interface Resolved<C extends IndicatorsConfig> {
+  tenant: CurrentTenant<C>
   locale: CurrentLocale<C>
   prefs: Prefs<C>
   flags: Flags<C>
@@ -141,6 +166,15 @@ export interface Indicators<C extends IndicatorsConfig> {
   isLocale: (value: unknown) => value is Locale<C>
 
   /**
+   * The tenant segment: `read` gives the hostname of the site the page is
+   * for, whether it came from the host or, on a preview, from the path, and
+   * calls `notFound()` for a segment the rewrites did not write — one
+   * without a marker, or without a hostname behind it. Whether that tenant
+   * exists is the app's to say. For an app that serves one site,
+   * `generateStaticParams` is empty and `read` is undefined.
+   */
+  tenant: Level<'tenant', CurrentTenant<C>, { tenant: CurrentTenant<C> }>
+  /**
    * The locale segment. For a site in one language, `generateStaticParams`
    * is empty and `read` is undefined.
    */
@@ -162,10 +196,21 @@ export interface Indicators<C extends IndicatorsConfig> {
   /** The stylesheets a layout has to link to, one per indicator expressed that way. */
   stylesheets: () => Stylesheet[]
 
-  /** Move an app-relative href into a locale, by the rules `localePrefix` sets. */
-  href: <T extends Href>(href: T, locale: Locale<C>) => T
-  /** The locale a public path starts with, if any, and the path without it. */
-  splitLocale: (pathname: string) => { locale: Locale<C> | undefined; pathname: string }
+  /**
+   * Move an app-relative href into a locale, by the rules `localePrefix`
+   * sets. With a tenant, pass the page's params too: on a preview host the
+   * href then carries the tenant, as every link there has to.
+   */
+  href: <T extends Href>(href: T, locale: Locale<C>, params?: Params) => T
+  /**
+   * The locale a public path starts with, if any, and the path without it.
+   * With a tenant, pass the page's params too, so a tenant in front of the
+   * path, as on a preview, is taken off first.
+   */
+  splitLocale: (
+    pathname: string,
+    params?: Params
+  ) => { locale: Locale<C> | undefined; pathname: string }
   /** The supported locale an `Accept-Language` header asks for, else the default. */
   negotiate: (acceptLanguage: string | null | undefined) => CurrentLocale<C>
 }
@@ -209,10 +254,20 @@ export const createIndicators = <const C extends IndicatorsConfig>(
   const normalized = normalizeConfig(config)
   type L = Locale<C>
   type Current = CurrentLocale<C>
+  type Tenant = CurrentTenant<C>
   const hasLocale = normalized.segments.includes('locale')
+  const hasTenant = normalized.segments.includes('tenant')
 
   const isLocale = (value: unknown): value is L =>
     typeof value === 'string' && normalized.locales.includes(value)
+
+  const readTenant = async (params: ParamsInput): Promise<Tenant> => {
+    if (!hasTenant) return undefined as Tenant
+    const { tenant } = await resolveParams(params)
+    const decoded = decodeTenant(tenant)
+    if (!decoded) return notFound()
+    return decoded.host as Tenant
+  }
 
   const readLocale = async (params: ParamsInput): Promise<Current> => {
     if (!hasLocale) return undefined as Current
@@ -263,6 +318,7 @@ export const createIndicators = <const C extends IndicatorsConfig>(
   const read = async (params: ParamsInput): Promise<Resolved<C>> => {
     const resolved = await resolveParams(params)
     return {
+      tenant: await readTenant(resolved),
       locale: await readLocale(resolved),
       prefs: await prefs.read(resolved),
       flags: await flags.read(resolved),
@@ -279,6 +335,19 @@ export const createIndicators = <const C extends IndicatorsConfig>(
     defaultLocale: normalized.defaultLocale as Current,
     isLocale,
 
+    tenant: {
+      generateStaticParams: () =>
+        (normalized.tenant?.prerender ?? []).map((host) => ({
+          tenant: `${TENANT_MARKERS.host}${host}`,
+        })),
+      read: readTenant,
+      layout:
+        (render) =>
+        async ({ children, params }) => {
+          const resolved = await resolveParams(params)
+          return render({ children, params: resolved, tenant: await readTenant(resolved) })
+        },
+    },
     locale: {
       generateStaticParams: () => normalized.locales.map((locale) => ({ locale })),
       read: readLocale,
@@ -295,6 +364,10 @@ export const createIndicators = <const C extends IndicatorsConfig>(
     generateStaticParams: () => {
       // No segment, no params: a tree with nothing dynamic has nothing to list.
       if (normalized.segments.length === 0) return []
+      // No tenant prerendered, no page: each renders on its first request.
+      const tenants: Array<string | undefined> = hasTenant
+        ? (normalized.tenant?.prerender ?? []).map((host) => `${TENANT_MARKERS.host}${host}`)
+        : [undefined]
       const locales: Array<string | undefined> = hasLocale ? normalized.locales : [undefined]
       const prefsSegments = normalized.segments.includes('prefs')
         ? staticSegments(normalized.prefs)
@@ -302,15 +375,18 @@ export const createIndicators = <const C extends IndicatorsConfig>(
       const flagsSegments = normalized.segments.includes('flags')
         ? staticSegments(normalized.flags)
         : [undefined]
-      return locales.flatMap((locale) =>
-        prefsSegments.flatMap((prefsSegment) =>
-          flagsSegments.map(
-            (flagsSegment) =>
-              ({
-                ...(locale === undefined ? {} : { locale }),
-                ...(prefsSegment === undefined ? {} : { prefs: prefsSegment }),
-                ...(flagsSegment === undefined ? {} : { flags: flagsSegment }),
-              }) as StaticParams<C>
+      return tenants.flatMap((tenant) =>
+        locales.flatMap((locale) =>
+          prefsSegments.flatMap((prefsSegment) =>
+            flagsSegments.map(
+              (flagsSegment) =>
+                ({
+                  ...(tenant === undefined ? {} : { tenant }),
+                  ...(locale === undefined ? {} : { locale }),
+                  ...(prefsSegment === undefined ? {} : { prefs: prefsSegment }),
+                  ...(flagsSegment === undefined ? {} : { flags: flagsSegment }),
+                }) as StaticParams<C>
+            )
           )
         )
       )
@@ -332,9 +408,13 @@ export const createIndicators = <const C extends IndicatorsConfig>(
     stylesheets: () =>
       normalized.stylesheets.map(({ key, kind, href, global }) => ({ key, kind, href, global })),
 
-    href: (href, locale) => localizeHref(normalized, href, locale),
-    splitLocale: (pathname) =>
-      splitLocale(normalized, pathname) as { locale: L | undefined; pathname: string },
+    href: (href, locale, params) =>
+      linkHref(normalized, href, { locale, tenantSegment: params?.tenant }),
+    splitLocale: (pathname, params) =>
+      splitLocale(normalized, pathname, params?.tenant) as {
+        locale: L | undefined
+        pathname: string
+      },
     negotiate: (acceptLanguage) =>
       (normalized.defaultLocale === undefined
         ? undefined

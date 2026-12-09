@@ -88,3 +88,26 @@ never adds one, and there is nothing to read from the params; a page knows
 it is the beta one by where it is. A layout shared by both trees that needs
 to know can read `useSelectedLayoutSegments` on the client, or keep what
 only the beta tree needs in a layout inside `beta/`.
+
+A path the rewrites leave alone gets the same treatment. `/health/en/-/-/beta/login`,
+beside an `app/health/` route, is never rewritten, yet Next matches it
+against `app/[locale]/[prefs]/[flags]/beta/login` with `health` for the
+locale. `read` refuses that locale, but Next renders a page alongside the
+layout that refuses it and sends what the page rendered, so refusing is not
+enough. In such a path, an empty segment is pushed in front of a hard flag's
+name in the hard segment's place, as the quarantine does, and no gated route
+matches.
+
+That rewrite is in `afterFiles`, so a file in `public/` or a static route
+at the same path is served first, as it was. A dynamic route under such a
+path, such as `app/api/[...path]`, is matched after it, and so cannot answer
+a path with a hard flag's name in that place. The plugin lists those routes
+when the app builds.
+
+The app's own `afterFiles` rewrites come after it too, from the first one
+that stays inside the app, and so do its `fallback` ones; they receive such a
+path as it was left, with the empty segment in it. An external rewrite
+before the first internal one runs first and sees the path as it was, since
+it sends the request away, where nothing gated renders: put a proxy to
+another origin there. The plugin lists the rewrites that can receive a
+pushed path.
