@@ -30,8 +30,9 @@ forms need only their own.
 
 ## Not found
 
-A value the config cannot decode calls `notFound()`: a tenant that is not a
-lowercase hostname, an unsupported locale,
+A value the config cannot decode calls `notFound()`: a tenant segment the
+rewrites did not write, which has no marker or no hostname behind it, an
+unsupported locale,
 an unknown key or value, or a segment that is not in
 [canonical form](/overview/paths). The nearest `not-found.tsx` renders.
 This is deliberate — see [Layouts](/overview/layouts).

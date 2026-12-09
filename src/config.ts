@@ -80,13 +80,13 @@ export type Segment = 'tenant' | 'locale' | 'prefs' | 'flags'
  * One app serving many sites, each on a domain of its own, with the
  * tenant's hostname as the first segment of the path:
  *
- *     acme.org/login                      ->  /acme.org/en/-/-/login
- *     my-app-git-x.vercel.app/acme.org/login  ->  /~acme.org/en/-/-/login
+ *     acme.org/login                          ->  /host~acme.org/en/-/-/login
+ *     my-app-git-x.vercel.app/acme.org/login  ->  /path~acme.org/en/-/-/login
  *
  * On a tenant's own domain a rewrite puts the host into the path. A preview
  * deployment has no tenant domains, so there the tenant is the first segment
- * of the public path instead, and links carry it. The `~` marks a tenant
- * taken from the path: its pages link differently, so they are cached apart.
+ * of the public path instead, and links carry it. The marker says which, so
+ * the two are cached apart; see `TENANT_MARKERS`.
  *
  * Deployed for one site, the same tree serves a `single` tenant on every
  * host, previews included, and nothing goes in the path.
@@ -256,8 +256,10 @@ export interface NormalizedTenant {
   /** The preview hosts as given, wildcards and all. */
   previewHosts: string[]
   /**
-   * A regular expression any of them matches in full, for a `has` or
-   * `missing` condition; empty when there are none.
+   * A regular expression any of them matches in full, grouped, so it can be
+   * a `has` or `missing` value as it is: Next anchors a value as `^…$`,
+   * which would bind only the outer alternatives of a bare `a|b`. Empty
+   * when there are none.
    */
   previewPattern: string
   /** The hostnames `generateStaticParams` includes. */
@@ -308,10 +310,17 @@ export const TENANT_EXCLUDED = ['_next'] as const
 export const PREVIEW_HOSTS = ['localhost', '*.localhost', '127.0.0.1', '*.vercel.app'] as const
 
 /**
- * Put in front of a tenant segment taken from the path on a preview host. A
- * hostname cannot contain it, and nothing percent-encodes it.
+ * What a tenant segment starts with. `host~` where the public URL leaves the
+ * tenant out — a tenant's own domain, or the one tenant a deployment serves
+ * — and `path~` where it is the first segment of the public path, on a
+ * preview, so that links carry it there and the two are cached apart.
+ *
+ * Only the rewrites write a marker, and `read` refuses a segment without
+ * one, so a path the rewrites leave alone — `/health/…` beside
+ * `app/[tenant]/` — never reaches a tenant's pages. Nothing percent-encodes
+ * `~`.
  */
-export const TENANT_FROM_PATH = '~'
+export const TENANT_MARKERS = { host: 'host~', path: 'path~' } as const
 
 /**
  * The environment variable that deploys an app with a tenant segment for
@@ -547,6 +556,13 @@ export const normalizeHardFlags = (
     })
     .sort((a, b) => compareKeys(a.key, b.key))
 
+/** A list from the config, refused when it is anything else: a string would be spread into its characters. */
+const list = <T>(name: string, value: readonly T[] | undefined): T[] => {
+  if (value === undefined) return []
+  if (!Array.isArray(value)) throw new Error(`${name} must be a list.`)
+  return [...value]
+}
+
 const singleSegments = (name: string, entries: readonly string[]): void => {
   for (const entry of entries) {
     if (typeof entry !== 'string' || entry === '' || entry.includes('/')) {
@@ -583,10 +599,10 @@ const normalizeTenant = (tenant: IndicatorsConfig['tenant']): NormalizedTenant |
   }
   const single = definition.single ?? deployed
 
-  if (!Array.isArray(definition.previewHosts ?? [])) {
-    throw new Error('tenant.previewHosts must be a list of hosts.')
-  }
-  const previewHosts = [...(definition.previewHosts ?? PREVIEW_HOSTS)]
+  const previewHosts =
+    definition.previewHosts === undefined
+      ? [...PREVIEW_HOSTS]
+      : list('tenant.previewHosts', definition.previewHosts)
   for (const host of previewHosts) {
     if (typeof host !== 'string' || !HOST_PATTERN.test(host)) {
       throw new Error(
@@ -596,7 +612,7 @@ const normalizeTenant = (tenant: IndicatorsConfig['tenant']): NormalizedTenant |
     }
   }
 
-  const prerender = [...(definition.prerender ?? [])]
+  const prerender = list('tenant.prerender', definition.prerender)
   for (const host of prerender) {
     if (!isHostname(host)) {
       throw new Error(
@@ -605,13 +621,14 @@ const normalizeTenant = (tenant: IndicatorsConfig['tenant']): NormalizedTenant |
     }
   }
 
-  const exclude = [...TENANT_EXCLUDED, ...(definition.exclude ?? [])]
+  const exclude = [...TENANT_EXCLUDED, ...list('tenant.exclude', definition.exclude)]
   singleSegments('tenant.exclude', exclude)
 
   return {
     single,
     previewHosts,
-    previewPattern: previewHosts.map(hostPattern).join('|'),
+    previewPattern:
+      previewHosts.length === 0 ? '' : `(?:${previewHosts.map(hostPattern).join('|')})`,
     // The one tenant is always built ahead.
     prerender: [...new Set([...(single === undefined ? [] : [single]), ...prerender])],
     exclude: [...new Set(exclude)],
@@ -625,7 +642,7 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
   const tenant = normalizeTenant(config.tenant)
 
   const hasLocales = config.locales !== undefined
-  const locales = [...(config.locales ?? [])]
+  const locales = list('locales', config.locales)
   if (hasLocales && locales.length === 0) {
     throw new Error('locales must list at least one locale, or be left out.')
   }
@@ -699,11 +716,20 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
     }
   }
 
-  const exclude = [...ALWAYS_EXCLUDED, ...(config.exclude ?? [])]
+  const exclude = [...ALWAYS_EXCLUDED, ...list('exclude', config.exclude)]
   singleSegments('exclude', exclude)
   for (const locale of locales) {
     if (exclude.includes(locale)) {
       throw new Error(`${JSON.stringify(locale)} is both a locale and excluded.`)
+    }
+    // On a tenant's domain a public path starts with the locale.
+    if (tenant?.exclude.includes(locale)) {
+      throw new Error(`${JSON.stringify(locale)} is both a locale and in tenant.exclude.`)
+    }
+  }
+  for (const entry of tenant?.exclude ?? []) {
+    if (Object.values(TENANT_MARKERS).some((marker) => entry.startsWith(marker))) {
+      throw new Error(`tenant.exclude entry ${JSON.stringify(entry)} would be taken for a tenant.`)
     }
   }
 

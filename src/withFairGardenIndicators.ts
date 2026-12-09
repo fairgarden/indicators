@@ -122,6 +122,53 @@ const reportMissingStylesheets = (root: string, config: NormalizedConfig): void 
   )
 }
 
+/** Metadata files Next names in a tag on the page, numbered or not: `icon1.png`. */
+const IMAGE_METADATA = /^(?:icon|apple-icon|opengraph-image|twitter-image)\d*$/
+
+/** Segments whose value the rewrites write, which no public URL names. */
+const REWRITTEN_SEGMENTS = new Set(['[tenant]', '[prefs]', '[flags]'])
+
+const METADATA_REPORTED_ENV = '__FG_INDICATORS_METADATA_REPORTED'
+
+/**
+ * Say so when an image metadata file sits under a segment the rewrites
+ * fill in. Next writes its URL into the page from the route's params, which
+ * is the internal path — `/host~acme.org/opengraph-image` — and no public
+ * URL reaches that, so the tag points nowhere. Once per app, like the
+ * stylesheets' report.
+ */
+const reportSegmentMetadata = (root: string): void => {
+  const appDir = [path.join(root, 'app'), path.join(root, 'src', 'app')].find(
+    (candidate) => entriesOf(candidate).length > 0
+  )
+  if (!appDir) return
+  const found: string[] = []
+  const walk = (dir: string, under: boolean): void => {
+    for (const entry of entriesOf(dir)) {
+      if (entry.name.startsWith('_') || entry.name === 'node_modules') continue
+      const full = path.join(dir, entry.name)
+      if (entry.directory) {
+        walk(full, under || REWRITTEN_SEGMENTS.has(entry.name))
+      } else if (under && IMAGE_METADATA.test(stem(entry.name))) {
+        found.push(path.relative(root, full))
+      }
+    }
+  }
+  walk(appDir, false)
+  if (found.length === 0) return
+  const seen = (process.env[METADATA_REPORTED_ENV] ?? '').split(path.delimiter)
+  if (seen.includes(root)) return
+  process.env[METADATA_REPORTED_ENV] = [...seen.filter(Boolean), root].join(path.delimiter)
+  process.stderr.write(
+    `These metadata images sit under a segment the rewrites fill in, so the URL Next writes into the page is not served:\n${found
+      .sort()
+      .map((file) => `  - ${file}`)
+      .join('\n')}\n` +
+      'Put one every page shares at the top of app/. For one per tenant, serve it from a route ' +
+      'handler beside the segments and name it in generateMetadata; see Tenants in the docs.\n'
+  )
+}
+
 const toPhases = (rewrites: Rewrites | undefined): Phases => {
   if (!rewrites) return { beforeFiles: [], afterFiles: [], fallback: [] }
   // A bare array is `afterFiles`, which is what Next does with one.
@@ -311,7 +358,10 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
         )
   const hardFlags = normalizeHardFlags(options.hardFlags, indicators.config)
   const hard = hardFlagRewrites(indicators.config, hardFlags, detected)
-  if (options.detectExclusions !== false) reportMissingStylesheets(root, indicators.config)
+  if (options.detectExclusions !== false) {
+    reportMissingStylesheets(root, indicators.config)
+    reportSegmentMetadata(root)
+  }
   const clientHints = options.clientHints ?? true
 
   return {

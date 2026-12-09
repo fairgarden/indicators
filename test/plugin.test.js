@@ -145,7 +145,7 @@ test('adds hard flag rewrites after the chain, and their strips to fallback', as
     { root: fixture(), hardFlags: { beta: { values: ['secret'] } } }
   )
   const rewrites = await config.rewrites()
-  assert.equal(rewrites.beforeFiles.length, 6 + 2)
+  assert.equal(rewrites.beforeFiles.length, 6 + 3)
   assert.match(rewrites.beforeFiles.at(-2).source, /:hard\(beta\)/)
   assert.deepEqual(rewrites.beforeFiles.at(-1).has, [{ type: 'cookie', key: 'beta', value: '(?:secret)' }])
   assert.deepEqual(rewrites.fallback[0], { source: '/x', destination: '/y' })
@@ -275,7 +275,7 @@ const tenantFixture = () => {
   touch('app/api/[tenant]/orders/route.ts')
   touch('app/[tenant]/feed/route.ts')
   touch('app/[tenant]/layout.tsx')
-  touch('app/[tenant]/opengraph-image.tsx')
+  touch('app/[tenant]/sitemap.ts')
   touch('app/health/route.ts')
   touch('app/page.tsx')
   touch('app/robots.ts')
@@ -286,12 +286,12 @@ test('finds what is served without a tenant, and what under it without a locale'
   assert.deepEqual(detectExclusions(tenantFixture(), true, { underSegment: true }), {
     exclude: ['logo.svg', 'api', 'health'],
     excludeStems: ['robots'],
-    underTenant: { exclude: ['feed'], excludeStems: ['opengraph-image'] },
+    underTenant: { exclude: ['feed'], excludeStems: ['sitemap'] },
   })
   // the tenant alone: what is under it is the routes
   assert.deepEqual(detectExclusions(tenantFixture(), true, { underSegment: false }).underTenant, {
     exclude: [],
-    excludeStems: ['opengraph-image'],
+    excludeStems: ['sitemap'],
   })
 })
 
@@ -300,19 +300,54 @@ test('serves public/ without a tenant and the app\'s routes under one', async ()
   const config = withFairGardenIndicators({}, site, { root: tenantFixture() })
   const { beforeFiles } = await config.rewrites()
   // the tenant steps, then the locale steps
-  assert.equal(beforeFiles.length, 7 + 3)
+  assert.equal(beforeFiles.length, 8 + 3)
   const fromPath = beforeFiles[2]
   const fromHost = beforeFiles[4]
-  assert.deepEqual(fromPath.has, [{ type: 'host', value: `(?:${site.config.tenant.previewPattern})` }])
+  assert.deepEqual(fromPath.has, [{ type: 'host', value: site.config.tenant.previewPattern }])
   assert.deepEqual(fromHost.missing, fromPath.has)
   assert.deepEqual(fromHost.has, [{ type: 'host', value: '(?<tenant>.+)' }])
   assert.match(fromHost.source, /logo\\\.svg\(\?:\/\|\$\)/)
   assert.match(fromHost.source, /health\(\?:\/\|\$\)/)
   assert.doesNotMatch(fromHost.source, /feed/)
-  const localize = beforeFiles[8]
+  const localize = beforeFiles[9]
   assert.match(localize.source, /^\/:tenant\(/)
   assert.match(localize.source, /feed\(\?:\/\|\$\)/)
-  assert.match(localize.source, /opengraph\\-image\(/)
+  assert.match(localize.source, /sitemap\(/)
   // on either kind of host
   assert.equal((await config.redirects()).length, 4)
+})
+
+test('reports image metadata under a segment the rewrites fill in, whose tag would point nowhere', () => {
+  const written = []
+  const original = process.stderr.write
+  process.stderr.write = (chunk) => (written.push(String(chunk)), true)
+  try {
+    const site = createIndicators({ tenant: true, locales: ['en'], defaultLocale: 'en' })
+    const root = tenantFixture()
+    const touch = (file) => {
+      mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+      writeFileSync(path.join(root, file), '')
+    }
+    touch('app/[tenant]/[locale]/[prefs]/[flags]/blog/opengraph-image.tsx')
+    touch('app/[tenant]/icon1.png')
+    touch('app/[tenant]/opengraph-image.tsx')
+    withFairGardenIndicators({}, site, { root })
+    const report = written.join('')
+    assert.match(report, /app\/\[tenant\]\/\[locale\]\/\[prefs\]\/\[flags\]\/blog\/opengraph-image\.tsx/)
+    assert.match(report, /app\/\[tenant\]\/icon1\.png/)
+    // a sitemap carries no tag, and one at the top of app/ is served as it is
+    assert.doesNotMatch(report, /robots|sitemap/)
+    // once per app, however often Next loads the config
+    withFairGardenIndicators({}, site, { root })
+    assert.equal(written.length, 1)
+
+    // under the locale alone the URL is a public one
+    const localized = mkdtempSync(path.join(tmpdir(), 'indicators-'))
+    mkdirSync(path.join(localized, 'app', '[locale]'), { recursive: true })
+    writeFileSync(path.join(localized, 'app', '[locale]', 'opengraph-image.png'), '')
+    withFairGardenIndicators({}, createIndicators({ locales: ['en'], defaultLocale: 'en', segments: ['locale'] }), { root: localized })
+    assert.equal(written.length, 1)
+  } finally {
+    process.stderr.write = original
+  }
 })

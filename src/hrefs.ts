@@ -1,4 +1,4 @@
-import { isHostname, TENANT_FROM_PATH, type NormalizedConfig } from './config.ts'
+import { isHostname, TENANT_MARKERS, type NormalizedConfig } from './config.ts'
 
 /**
  * The shape of a `next/link` href, without depending on Next to say so.
@@ -17,11 +17,24 @@ const pathEnd = (href: string): number => {
 
 const firstSegment = (pathname: string): string => pathname.split('/')[1] ?? ''
 
-/** The locale a path starts with, if any, and the path without it. */
+/**
+ * The locale a public path starts with, if any, and the path without it.
+ * Given the page's tenant segment, a tenant in front of the path, as on a
+ * preview, is taken off first.
+ */
 export const splitLocale = (
   config: NormalizedConfig,
-  pathname: string
+  pathname: string,
+  /** The page's `tenant` param, as the route has it. */
+  tenantSegment?: unknown
 ): { locale: string | undefined; pathname: string } => {
+  const tenant = config.tenant ? decodeTenant(tenantSegment) : undefined
+  if (tenant?.inPath) {
+    const prefix = `/${tenant.host}`
+    if (pathname === prefix || pathname.startsWith(`${prefix}/`)) {
+      pathname = pathname.slice(prefix.length) || '/'
+    }
+  }
   const segment = firstSegment(pathname)
   const locale = config.locales.find((candidate) => candidate === segment)
   if (!locale) return { locale: undefined, pathname }
@@ -34,8 +47,9 @@ export const splitLocale = (
  *
  * Only paths rooted at `/` are the app's. Absolute and protocol-relative
  * URLs, fragments and relative paths are left alone, as is a path that
- * already starts with a locale or with an excluded segment such as `/api`.
- * The default locale gets no prefix unless `localePrefix` is `always`.
+ * already starts with a locale or with an excluded segment such as `/api`,
+ * or with one served without a tenant. The default locale gets no prefix
+ * unless `localePrefix` is `always`.
  */
 export const localizePath = (
   config: NormalizedConfig,
@@ -53,6 +67,7 @@ export const localizePath = (
 
   if (config.locales.includes(segment)) return href
   if (config.exclude.includes(segment)) return href
+  if (config.tenant?.exclude.includes(segment)) return href
   if (locale === config.defaultLocale && config.localePrefix === 'as-needed') return href
 
   return `/${locale}${pathname === '/' ? '' : pathname}${rest}`
@@ -79,14 +94,16 @@ export interface Tenant {
 }
 
 /**
- * What a tenant segment names, or undefined when it is not one: anything
- * but a lowercase hostname, with the marker in front when it was taken from
- * the path. The empty segment a request without a host gets is not.
+ * What a tenant segment names, or undefined when it is not one: a lowercase
+ * hostname behind one of `TENANT_MARKERS`, which only the rewrites write.
+ * A segment without one — a path they left alone, or the empty segment a
+ * request without a host gets — is not.
  */
 export const decodeTenant = (segment: unknown): Tenant | undefined => {
   if (typeof segment !== 'string') return undefined
-  const inPath = segment.startsWith(TENANT_FROM_PATH)
-  const host = inPath ? segment.slice(TENANT_FROM_PATH.length) : segment
+  const inPath = segment.startsWith(TENANT_MARKERS.path)
+  if (!inPath && !segment.startsWith(TENANT_MARKERS.host)) return undefined
+  const host = segment.slice((inPath ? TENANT_MARKERS.path : TENANT_MARKERS.host).length)
   return isHostname(host) ? { host, inPath } : undefined
 }
 

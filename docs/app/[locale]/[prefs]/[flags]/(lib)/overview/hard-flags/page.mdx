@@ -88,3 +88,12 @@ never adds one, and there is nothing to read from the params; a page knows
 it is the beta one by where it is. A layout shared by both trees that needs
 to know can read `useSelectedLayoutSegments` on the client, or keep what
 only the beta tree needs in a layout inside `beta/`.
+
+A path the rewrites leave alone gets the same treatment. `/health/en/-/-/beta/login`,
+beside an `app/health/` route, is never rewritten, yet Next matches it
+against `app/[locale]/[prefs]/[flags]/beta/login` with `health` for the
+locale. `read` refuses that locale, but Next renders a page alongside the
+layout that refuses it and sends what the page rendered, so refusing is not
+enough. Such a path, whose first segment is one the rewrites leave alone,
+has a hard flag's name in the hard segment's place pushed off it too, and
+no gated route matches.

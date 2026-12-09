@@ -22,8 +22,8 @@ With a [tenant](/overview/tenants), pass the page's params as well. On a
 preview host, where the tenant is in the path, the href then carries it:
 
 ```ts
-indicators.href('/login', 'fr', { tenant: '~acme.org' })   // '/acme.org/fr/login'
-indicators.href('/login', 'fr', { tenant: 'acme.org' })    // '/fr/login'
+indicators.href('/login', 'fr', { tenant: 'path~acme.org' })   // '/acme.org/fr/login'
+indicators.href('/login', 'fr', { tenant: 'host~acme.org' })   // '/fr/login'
 ```
 
 For the mount as well, pass the result through `createHref` from
@@ -32,7 +32,7 @@ For the mount as well, pass the result through `createHref` from
 ## `splitLocale`
 
 ```ts
-indicators.splitLocale(pathname: string): { locale: Locale | undefined; pathname: string }
+indicators.splitLocale(pathname: string, params?: Params): { locale: Locale | undefined; pathname: string }
 ```
 
 The locale a public path starts with, and the path without it.
@@ -40,6 +40,13 @@ The locale a public path starts with, and the path without it.
 ```ts
 indicators.splitLocale('/fr/login')   // { locale: 'fr', pathname: '/login' }
 indicators.splitLocale('/login')      // { locale: undefined, pathname: '/login' }
+```
+
+With a [tenant](/overview/tenants), pass the page's params. On a preview,
+where the tenant is in front of the path, it is taken off first:
+
+```ts
+indicators.splitLocale('/acme.org/fr/login', params)   // { locale: 'fr', pathname: '/login' }
 ```
 
 ## `negotiate`

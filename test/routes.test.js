@@ -252,7 +252,8 @@ const serve = (pathname, headers = {}) => {
 test('hard flag routes are ones Next accepts', () => {
   checkCustomRoutes(hard.beforeFiles, 'rewrite')
   checkCustomRoutes(hard.fallback, 'rewrite')
-  assert.equal(hard.beforeFiles.length, 1 + 2)
+  // the quarantine, the one for paths left alone, an injection per flag
+  assert.equal(hard.beforeFiles.length, 2 + 2)
   assert.equal(hard.fallback.length, 2)
   assert.deepEqual(hardFlagRewrites(config, []), { beforeFiles: [], fallback: [] })
 })
@@ -600,6 +601,7 @@ test('puts a hard segment at the front when there is no segment at all', () => {
 // ---- tenants -----------------------------------------------------------------
 
 import { tenantRewrites } from '../dist/routes.js'
+import { decodeTenant } from '../dist/hrefs.js'
 
 const tenanted = normalizeConfig({
   tenant: true,
@@ -611,8 +613,8 @@ const tenanted = normalizeConfig({
 })
 // what the plugin finds: public/ and app/ beside [tenant], then app/[tenant]/ beside [locale]
 const tenantOptions = {
-  exclude: ['next.svg', 'status'],
-  excludeStems: ['sitemap'],
+  exclude: ['next.svg', 'status', 'downloads'],
+  excludeStems: ['sitemap', 'icon'],
   underTenant: { exclude: ['feed'], excludeStems: ['opengraph-image'] },
 }
 const tenantChain = indicatorsRewrites(tenanted, tenantOptions)
@@ -650,76 +652,139 @@ test('tenant routes are ones Next accepts', () => {
   checkCustomRoutes(indicatorsRedirects({ ...tenanted, localePrefix: 'always' }, tenantOptions), 'redirect')
   checkCustomRoutes(stylesheetPreloadHeaders(tenanted, tenantOptions), 'header')
   // on a preview: the API's guard and move, then the path; on a tenant's
-  // domain: the API, the path and the root; then the hostless guard
-  assert.equal(tenantRewrites(tenanted, tenantOptions).length, 3 + 3 + 1)
+  // domain: the API, the path and the root; without a host: the API and the path
+  assert.equal(tenantRewrites(tenanted, tenantOptions).length, 3 + 3 + 2)
 })
 
-test('puts a tenant\'s host in front of the path on its own domain', () => {
-  assert.equal(resolve(tenantChain, '/', own()), '/acme.org/en/-/-')
-  assert.equal(resolve(tenantChain, '/login', own()), '/acme.org/en/-/-/login')
-  assert.equal(resolve(tenantChain, '/fr', own()), '/acme.org/fr/-/-')
-  assert.equal(resolve(tenantChain, '/fr/login', own()), '/acme.org/fr/-/-/login')
+test('puts a tenant\'s host in front of the path on its own domain, marked', () => {
+  assert.equal(resolve(tenantChain, '/', own()), '/host~acme.org/en/-/-')
+  assert.equal(resolve(tenantChain, '/login', own()), '/host~acme.org/en/-/-/login')
+  assert.equal(resolve(tenantChain, '/fr', own()), '/host~acme.org/fr/-/-')
+  assert.equal(resolve(tenantChain, '/fr/login', own()), '/host~acme.org/fr/-/-/login')
   assert.equal(
     resolve(tenantChain, '/login', own({ cookie: 'theme=dark', 'x-vercel-ip-timezone': 'America/New_York' })),
-    '/acme.org/en/theme~dark/tz~EST/login'
+    '/host~acme.org/en/theme~dark/tz~EST/login'
   )
   // as Next hands the host to a condition: lowercased, without its port
-  assert.equal(resolve(tenantChain, '/login', { host: 'Shop.Acme.ORG:443' }), '/shop.acme.org/en/-/-/login')
+  assert.equal(resolve(tenantChain, '/login', { host: 'Shop.Acme.ORG:443' }), '/host~shop.acme.org/en/-/-/login')
 })
 
 test('takes the tenant from the path on a preview host, and marks it', () => {
   for (const host of ['my-app-git-x-team.vercel.app', 'localhost:3000', 'members.localhost:1355', '127.0.0.1:3000']) {
-    assert.equal(resolve(tenantChain, '/acme.org', { host }), '/~acme.org/en/-/-', host)
-    assert.equal(resolve(tenantChain, '/acme.org/login', { host }), '/~acme.org/en/-/-/login', host)
+    assert.equal(resolve(tenantChain, '/acme.org', { host }), '/path~acme.org/en/-/-', host)
+    assert.equal(resolve(tenantChain, '/acme.org/login', { host }), '/path~acme.org/en/-/-/login', host)
   }
-  assert.equal(resolve(tenantChain, '/acme.org/fr/login', preview({ cookie: 'theme=light' })), '/~acme.org/fr/theme~light/-/login')
+  assert.equal(
+    resolve(tenantChain, '/acme.org/fr/login', preview({ cookie: 'theme=light' })),
+    '/path~acme.org/fr/theme~light/-/login'
+  )
   // the root names no tenant: it is the app's own, outside the tree
   assert.equal(resolve(tenantChain, '/', preview()), '/')
   // a label is one label
-  assert.equal(resolve(tenantChain, '/login', { host: 'a.b.vercel.app' }), '/a.b.vercel.app/en/-/-/login')
+  assert.equal(resolve(tenantChain, '/login', { host: 'a.b.vercel.app' }), '/host~a.b.vercel.app/en/-/-/login')
+})
+
+test('groups the preview hosts, so a condition matches them whole', () => {
+  const isPreview = (host) =>
+    Boolean(matchHas({ headers: { host } }, {}, [{ type: 'host', value: tenanted.tenant.previewPattern }]))
+  for (const host of ['localhost', 'members.localhost', '127.0.0.1', 'x.vercel.app']) {
+    assert.ok(isPreview(host), host)
+  }
+  for (const host of ['localhostel.com', 'a.b.vercel.app', 'shop.localhost.example.com', 'vercel.app', 'evil.org']) {
+    assert.equal(isPreview(host), false, host)
+  }
+})
+
+test('takes a tenant named like a file for a tenant, and a file for a file', () => {
+  const sheets = normalizeConfig({
+    tenant: true,
+    locales: ['en'],
+    defaultLocale: 'en',
+    prefs: { theme: { values: ['dark'], stylesheet: '/theme.css' } },
+  })
+  const chain = indicatorsRewrites(sheets, { excludeStems: ['icon', 'sitemap'] })
+  for (const tenant of ['icon.example.com', 'favicon.io', 'sitemap.acme.org', 'theme.example.com']) {
+    assert.equal(resolve(chain, '/login', { host: tenant }), `/host~${tenant}/en/-/-/login`, tenant)
+    assert.equal(resolve(chain, `/${tenant}/login`, preview()), `/path~${tenant}/en/-/-/login`, tenant)
+  }
+  for (const headers of [own(), preview()]) {
+    for (const path of ['/icon', '/icon.png', '/icon/1', '/sitemap.xml', '/sitemap/0.xml', '/theme.dark.css']) {
+      assert.equal(resolve(chain, path, headers), path, `${headers.host} ${path}`)
+    }
+    assert.equal(resolve(chain, '/theme.css', { ...headers, cookie: 'theme=dark' }), '/theme.dark.css')
+  }
+  // and a path naming one on another's domain is just a path
+  assert.equal(
+    resolve(chain, '/icon.example.com/en/-/-/login', { host: 'evil.org' }),
+    '/host~evil.org/en/-/-/icon.example.com/en/-/-/login'
+  )
 })
 
 test('serves public/, Next\'s own paths and routes beside the tenant without one', () => {
-  for (const headers of [own(), preview(), { host: 'localhost:3000' }]) {
+  for (const headers of [own(), preview(), { host: 'localhost:3000' }, {}]) {
+    const label = headers.host ?? 'no host'
     for (const path of [
       '/_next/static/chunks/a.js',
       '/next.svg',
       '/status',
       '/status/live',
       '/sitemap.xml',
+      '/downloads/-.cache/x/y.zip',
     ]) {
-      assert.equal(resolve(tenantChain, path, { ...headers, cookie: 'theme=dark' }), path, `${headers.host} ${path}`)
+      assert.equal(resolve(tenantChain, path, { ...headers, cookie: 'theme=dark' }), path, `${label} ${path}`)
     }
     // a stylesheet, which lives in public/ too
     assert.equal(resolve(tenantChain, '/accent.css', { ...headers, cookie: 'accent=blue' }), '/accent.blue.css')
     assert.equal(resolve(tenantChain, '/accent.css', headers), '/accent.default.css')
   }
   // a lookalike is a page
-  assert.equal(resolve(tenantChain, '/statuses', own()), '/acme.org/en/-/-/statuses')
+  assert.equal(resolve(tenantChain, '/statuses', own()), '/host~acme.org/en/-/-/statuses')
+})
+
+test('never lets a path left alone reach a tenant\'s pages, nor a hard segment', () => {
+  const flags = normalizeHardFlags({ beta: { values: ['secret'] } }, tenanted)
+  const chain = [...tenantChain, ...hardFlagRewrites(tenanted, flags, tenantOptions).beforeFiles]
+  for (const headers of [own(), preview(), {}]) {
+    const label = headers.host ?? 'no host'
+    // Left alone, so it matches app/[tenant]/… with a segment read refuses.
+    for (const path of ['/next.svg/en/-/-/login', '/downloads/fr/-/-/x']) {
+      assert.equal(resolve(chain, path, { ...headers, cookie: 'beta=secret' }), path, `${label} ${path}`)
+      assert.equal(decodeTenant(path.split('/')[1]), undefined, path)
+    }
+    // Next renders a page beside the layout that refuses it, so a hard
+    // segment in its place is pushed off it, and no gated route matches.
+    for (const path of ['/status/en/-/-/beta/login', '/next.svg/x/y/z/beta', '/sitemap.xml/a/b/c/beta/x']) {
+      assert.equal(resolve(chain, path, headers), `/-${path}`, `${label} ${path}`)
+    }
+  }
+  // the API's tenant and the hostless guard's empty one are left alone too
+  assert.equal(resolve(chain, '/api/x/y/beta/login', own()), '/-/api/host~acme.org/x/y/beta/login')
+  assert.equal(resolve(chain, '/x/y/z/beta/login'), '/-/-/x/y/z/beta/login')
+  // and a beta user is still let in
+  assert.equal(resolve(chain, '/login', own({ cookie: 'beta=secret' })), '/host~acme.org/en/-/-/beta/login')
 })
 
 test('serves routes beside the locale under the tenant, without a locale', () => {
   for (const path of ['/oidc/auth', '/.well-known/openid-configuration', '/feed', '/opengraph-image.png']) {
-    assert.equal(resolve(tenantChain, path, own()), `/acme.org${path}`)
-    assert.equal(resolve(tenantChain, `/acme.org${path}`, preview()), `/~acme.org${path}`)
+    assert.equal(resolve(tenantChain, path, own()), `/host~acme.org${path}`)
+    assert.equal(resolve(tenantChain, `/acme.org${path}`, preview()), `/path~acme.org${path}`)
   }
 })
 
 test('puts an API\'s tenant after /api, where the Pages Router serves one', () => {
-  assert.equal(resolve(tenantChain, '/api', own()), '/api/acme.org')
-  assert.equal(resolve(tenantChain, '/api/orders/7', own({ cookie: 'theme=dark' })), '/api/acme.org/orders/7')
-  assert.equal(resolve(tenantChain, '/acme.org/api', preview()), '/api/~acme.org')
-  assert.equal(resolve(tenantChain, '/acme.org/api/orders/7', preview()), '/api/~acme.org/orders/7')
-  assert.equal(resolve(tenantChain, '/acme.org/api/orders', { host: 'localhost:3000' }), '/api/~acme.org/orders')
+  assert.equal(resolve(tenantChain, '/api', own()), '/api/host~acme.org')
+  assert.equal(resolve(tenantChain, '/api/orders/7', own({ cookie: 'theme=dark' })), '/api/host~acme.org/orders/7')
+  assert.equal(resolve(tenantChain, '/acme.org/api', preview()), '/api/path~acme.org')
+  assert.equal(resolve(tenantChain, '/acme.org/api/orders/7', preview()), '/api/path~acme.org/orders/7')
+  assert.equal(resolve(tenantChain, '/acme.org/api/orders', { host: 'localhost:3000' }), '/api/path~acme.org/orders')
   // a lookalike is a page
-  assert.equal(resolve(tenantChain, '/apiary', own()), '/acme.org/en/-/-/apiary')
+  assert.equal(resolve(tenantChain, '/apiary', own()), '/host~acme.org/en/-/-/apiary')
   // the path never chooses the tenant on a tenant's domain, and on a preview
-  // the internal form gets the empty one
-  assert.equal(resolve(tenantChain, '/api/evil.org/orders', own()), '/api/acme.org/evil.org/orders')
-  assert.equal(resolve(tenantChain, '/api/~evil.org/orders', own()), '/api/acme.org/~evil.org/orders')
-  assert.equal(resolve(tenantChain, '/api/acme.org/orders', preview()), '/api/-/acme.org/orders')
-  assert.equal(resolve(tenantChain, '/api/~acme.org/orders', preview()), '/api/-/~acme.org/orders')
-  assert.equal(resolve(tenantChain, '/api/orders'), '/-/api/orders')
+  // or without a host the internal form gets the empty one
+  assert.equal(resolve(tenantChain, '/api/host~evil.org/orders', own()), '/api/host~acme.org/host~evil.org/orders')
+  assert.equal(resolve(tenantChain, '/api/host~acme.org/orders', preview()), '/api/-/host~acme.org/orders')
+  assert.equal(resolve(tenantChain, '/api/path~acme.org/orders', preview()), '/api/-/path~acme.org/orders')
+  assert.equal(resolve(tenantChain, '/api/host~acme.org/orders'), '/api/-/host~acme.org/orders')
 })
 
 test('serves an API without a tenant when tenant.exclude names it', () => {
@@ -728,64 +793,79 @@ test('serves an API without a tenant when tenant.exclude names it', () => {
   checkCustomRoutes(chain, 'rewrite')
   assert.equal(resolve(chain, '/api/orders', own()), '/api/orders')
   assert.equal(resolve(chain, '/api/orders', preview()), '/api/orders')
-  assert.equal(resolve(chain, '/acme.org/api/orders', preview()), '/~acme.org/api/orders')
-  assert.equal(resolve(chain, '/login', own()), '/acme.org/en/-/-/login')
+  assert.equal(resolve(chain, '/api/orders'), '/api/orders')
+  assert.equal(resolve(chain, '/acme.org/api/orders', preview()), '/path~acme.org/api/orders')
+  assert.equal(resolve(chain, '/login', own()), '/host~acme.org/en/-/-/login')
 })
 
 test('never lets a path choose the tenant on a tenant\'s own domain', () => {
-  assert.equal(resolve(tenantChain, '/evil.org/login', own()), '/acme.org/en/-/-/evil.org/login')
-  assert.equal(resolve(tenantChain, '/~evil.org/login', own()), '/acme.org/en/-/-/~evil.org/login')
+  assert.equal(resolve(tenantChain, '/evil.org/login', own()), '/host~acme.org/en/-/-/evil.org/login')
+  assert.equal(resolve(tenantChain, '/host~evil.org/login', own()), '/host~acme.org/en/-/-/host~evil.org/login')
   // the internal path, asked for directly, gets the locale and segments again
-  assert.equal(resolve(tenantChain, '/acme.org/en/-/-/login', own()), '/acme.org/en/-/-/acme.org/en/-/-/login')
-  assert.equal(resolve(tenantChain, '/en/-/-/login', own()), '/acme.org/en/-/-/-/-/login')
+  assert.equal(
+    resolve(tenantChain, '/host~acme.org/en/-/-/login', own()),
+    '/host~acme.org/en/-/-/host~acme.org/en/-/-/login'
+  )
+  assert.equal(resolve(tenantChain, '/en/-/-/login', own()), '/host~acme.org/en/-/-/-/-/login')
 })
 
 test('never serves an internal path asked for on a preview host, or without a host', () => {
-  assert.equal(resolve(tenantChain, '/acme.org/en/-/-/login', preview()), '/~acme.org/en/-/-/-/-/login')
+  assert.equal(resolve(tenantChain, '/acme.org/en/-/-/login', preview()), '/path~acme.org/en/-/-/-/-/login')
   // marked twice, which is no hostname
-  assert.equal(resolve(tenantChain, '/~acme.org/en/-/-/login', preview()), '/~~acme.org/en/-/-/-/-/login')
-  // no host: the empty tenant, which is no hostname either
-  assert.equal(resolve(tenantChain, '/~acme.org/en/-/-/login'), '/-/en/-/-/~acme.org/en/-/-/login')
-  assert.equal(resolve(tenantChain, '/acme.org/en/-/-/login', { host: '' }), '/-/en/-/-/acme.org/en/-/-/login')
+  const twice = resolve(tenantChain, '/host~acme.org/en/-/-/login', preview())
+  assert.equal(twice, '/path~host~acme.org/en/-/-/-/-/login')
+  assert.equal(decodeTenant(twice.split('/')[1]), undefined)
+  // no host: the empty tenant, which is none, and nothing after it is touched
+  assert.equal(resolve(tenantChain, '/host~acme.org/en/-/-/login'), '/-/host~acme.org/en/-/-/login')
+  assert.equal(resolve(tenantChain, '/login', { host: '' }), '/-/login')
+  // but what is served without a tenant still is, so a probe gets its answer
+  assert.equal(resolve(tenantChain, '/status'), '/status')
+  assert.equal(resolve(tenantChain, '/_next/static/a.js'), '/_next/static/a.js')
 })
 
 test('takes preview hosts from the config, or none', () => {
   const custom = normalizeConfig({ tenant: { previewHosts: ['*.preview.acme.dev'] }, segments: ['tenant'] })
   const chain = indicatorsRewrites(custom)
   checkCustomRoutes(chain, 'rewrite')
-  assert.equal(resolve(chain, '/shop.org/x', { host: 'pr-1.preview.acme.dev' }), '/~shop.org/x')
-  assert.equal(resolve(chain, '/x', { host: 'my-app.vercel.app' }), '/my-app.vercel.app/x')
+  assert.equal(resolve(chain, '/shop.org/x', { host: 'pr-1.preview.acme.dev' }), '/path~shop.org/x')
+  assert.equal(resolve(chain, '/x', { host: 'my-app.vercel.app' }), '/host~my-app.vercel.app/x')
 
   const none = normalizeConfig({ tenant: { previewHosts: [] }, segments: ['tenant'] })
   const bare = indicatorsRewrites(none)
   checkCustomRoutes(bare, 'rewrite')
-  assert.equal(bare.length, 4)
+  // the API, the path and the root on any host; the API and the path without one
+  assert.equal(bare.length, 5)
   assert.ok(bare.every((rewrite) => rewrite.has === undefined || rewrite.missing === undefined))
-  assert.equal(resolve(bare, '/x', { host: 'localhost:3000' }), '/localhost/x')
+  assert.equal(resolve(bare, '/x', { host: 'localhost:3000' }), '/host~localhost/x')
 })
 
 test('needs only the tenant step when the tenant is the only segment', () => {
   const only = normalizeConfig({ tenant: true, segments: ['tenant'] })
   const chain = indicatorsRewrites(only, { exclude: ['next.svg'] })
-  assert.equal(resolve(chain, '/', own()), '/acme.org')
-  assert.equal(resolve(chain, '/login', own()), '/acme.org/login')
-  assert.equal(resolve(chain, '/acme.org/login', preview()), '/~acme.org/login')
+  assert.equal(resolve(chain, '/', own()), '/host~acme.org')
+  assert.equal(resolve(chain, '/login', own()), '/host~acme.org/login')
+  assert.equal(resolve(chain, '/acme.org/login', preview()), '/path~acme.org/login')
   assert.equal(resolve(chain, '/next.svg', own()), '/next.svg')
   assert.deepEqual(indicatorsRedirects(only), [])
 })
 
 test('puts the empty segments after the tenant for a site in one language', () => {
   const single = normalizeConfig({ tenant: true, prefs: { theme: { values: ['dark'] } } })
-  const chain = indicatorsRewrites(single)
+  const chain = indicatorsRewrites(single, { exclude: ['downloads'] })
   checkCustomRoutes(chain, 'rewrite')
-  assert.equal(resolve(chain, '/', own()), '/acme.org/-/-')
-  assert.equal(resolve(chain, '/login', own({ cookie: 'theme=dark' })), '/acme.org/theme~dark/-/login')
-  assert.equal(resolve(chain, '/acme.org', preview()), '/~acme.org/-/-')
+  assert.equal(resolve(chain, '/', own()), '/host~acme.org/-/-')
+  assert.equal(resolve(chain, '/login', own({ cookie: 'theme=dark' })), '/host~acme.org/theme~dark/-/login')
+  assert.equal(resolve(chain, '/acme.org', preview()), '/path~acme.org/-/-')
   // anchored after the tenant, so a route beside the segments is left alone
-  assert.equal(resolve(chain, '/feed', own({ cookie: 'theme=dark' })), '/acme.org/theme~dark/-/feed')
-  assert.equal(resolve(chain, '/.well-known/x', own({ cookie: 'theme=dark' })), '/acme.org/.well-known/x')
-  assert.equal(resolve(chain, '/acme.org/.well-known/x', preview({ cookie: 'theme=dark' })), '/~acme.org/.well-known/x')
-  assert.equal(resolve(chain, '/api/x', own({ cookie: 'theme=dark' })), '/api/acme.org/x')
+  assert.equal(resolve(chain, '/feed', own({ cookie: 'theme=dark' })), '/host~acme.org/theme~dark/-/feed')
+  assert.equal(resolve(chain, '/.well-known/x', own({ cookie: 'theme=dark' })), '/host~acme.org/.well-known/x')
+  assert.equal(
+    resolve(chain, '/acme.org/.well-known/x', preview({ cookie: 'theme=dark' })),
+    '/path~acme.org/.well-known/x'
+  )
+  assert.equal(resolve(chain, '/api/x', own({ cookie: 'theme=dark' })), '/api/host~acme.org/x')
+  // and the cleanup of the marker never reaches a path without a tenant
+  assert.equal(resolve(chain, '/downloads/-.cache/x/y.zip', own()), '/downloads/-.cache/x/y.zip')
 })
 
 test('redirects the default locale away in whichever shape the host gives the path', () => {
@@ -794,6 +874,7 @@ test('redirects the default locale away in whichever shape the host gives the pa
   assert.equal(redirectOf(redirects, '/en/login', own()), '/login')
   assert.equal(redirectOf(redirects, '/acme.org/en', preview()), '/acme.org')
   assert.equal(redirectOf(redirects, '/acme.org/en/login', preview()), '/acme.org/login')
+  assert.equal(redirectOf(redirects, '/icon.example.com/en/login', preview()), '/icon.example.com/login')
   // a preview's first segment is a tenant, which may well be called en
   assert.equal(redirectOf(redirects, '/en/login', preview()), undefined)
   assert.equal(redirectOf(redirects, '/acme.org/en/login', own()), undefined)
@@ -829,6 +910,7 @@ test('finds the pages for the headers on either kind of host', () => {
     ['/acme.org/', preview()],
     ['/acme.org/login', preview()],
     ['/acme.org/fr/login/', preview()],
+    ['/icon.example.com/login', preview()],
   ]) {
     assert.ok(appliesTo(headers, path, request), `${request.host} ${path} is a page`)
   }
@@ -843,6 +925,8 @@ test('finds the pages for the headers on either kind of host', () => {
     ['/next.svg', preview()],
     ['/status', preview()],
     ['/accent.css', preview()],
+    ['/accent.blue.css', preview()],
+    ['/icon.png', preview()],
     ['/acme.org/api/x', preview()],
     ['/acme.org/feed', preview()],
     ['/acme.org/logo.png', preview()],
@@ -859,11 +943,11 @@ test('puts hard segments after the flags under a tenant, and quarantines them in
   checkCustomRoutes(hardTenant.beforeFiles, 'rewrite')
   checkCustomRoutes(hardTenant.fallback, 'rewrite')
   const chain = [...tenantChain, ...hardTenant.beforeFiles]
-  assert.equal(resolve(chain, '/login', own({ cookie: 'beta=secret' })), '/acme.org/en/-/-/beta/login')
-  assert.equal(resolve(chain, '/acme.org/login', preview({ cookie: 'beta=secret' })), '/~acme.org/en/-/-/beta/login')
-  assert.equal(resolve(chain, '/beta/login', own()), '/acme.org/en/-/-/-/beta/login')
-  assert.equal(resolve(chain, '/acme.org/beta/login', preview()), '/~acme.org/en/-/-/-/beta/login')
-  assert.equal(stripOnce(hardTenant.fallback, '/acme.org/en/-/-/beta/about'), '/acme.org/en/-/-/about')
+  assert.equal(resolve(chain, '/login', own({ cookie: 'beta=secret' })), '/host~acme.org/en/-/-/beta/login')
+  assert.equal(resolve(chain, '/acme.org/login', preview({ cookie: 'beta=secret' })), '/path~acme.org/en/-/-/beta/login')
+  assert.equal(resolve(chain, '/beta/login', own()), '/host~acme.org/en/-/-/-/beta/login')
+  assert.equal(resolve(chain, '/acme.org/beta/login', preview()), '/path~acme.org/en/-/-/-/beta/login')
+  assert.equal(stripOnce(hardTenant.fallback, '/host~acme.org/en/-/-/beta/about'), '/host~acme.org/en/-/-/about')
   // a name left alone under the tenant cannot be one
   assert.throws(
     () => hardFlagRewrites(tenanted, normalizeHardFlags({ feed: { values: ['x'] } }, tenanted), tenantOptions),
@@ -873,6 +957,10 @@ test('puts hard segments after the flags under a tenant, and quarantines them in
   assert.doesNotThrow(() =>
     hardFlagRewrites(tenanted, normalizeHardFlags({ status: { values: ['x'] } }, tenanted), tenantOptions)
   )
+})
+
+test('refuses a name served without a tenant that would be taken for one', () => {
+  assert.throws(() => tenantRewrites(tenanted, { exclude: ['host~x.org'] }), /would be taken for one/)
 })
 
 test('serves a single tenant on every host, previews and all, with nothing in the path', () => {
@@ -891,14 +979,14 @@ test('serves a single tenant on every host, previews and all, with nothing in th
 
   for (const headers of [own(), preview(), { host: 'localhost:3000' }, {}]) {
     const label = headers.host ?? 'no host'
-    assert.equal(resolve(chain, '/', headers), '/acme.org/en/-/-', label)
-    assert.equal(resolve(chain, '/fr/login', { ...headers, cookie: 'theme=dark' }), '/acme.org/fr/theme~dark/-/login', label)
-    assert.equal(resolve(chain, '/api/orders', headers), '/api/acme.org/orders', label)
+    assert.equal(resolve(chain, '/', headers), '/host~acme.org/en/-/-', label)
+    assert.equal(resolve(chain, '/fr/login', { ...headers, cookie: 'theme=dark' }), '/host~acme.org/fr/theme~dark/-/login', label)
+    assert.equal(resolve(chain, '/api/orders', headers), '/api/host~acme.org/orders', label)
     assert.equal(resolve(chain, '/next.svg', headers), '/next.svg', label)
     assert.equal(resolve(chain, '/accent.css', { ...headers, cookie: 'accent=blue' }), '/accent.blue.css', label)
     // no path names another tenant
-    assert.equal(resolve(chain, '/shop.org/login', headers), '/acme.org/en/-/-/shop.org/login', label)
-    assert.equal(resolve(chain, '/api/shop.org/orders', headers), '/api/acme.org/shop.org/orders', label)
+    assert.equal(resolve(chain, '/host~shop.org/login', headers), '/host~acme.org/en/-/-/host~shop.org/login', label)
+    assert.equal(resolve(chain, '/api/host~shop.org/orders', headers), '/api/host~acme.org/host~shop.org/orders', label)
   }
 
   // one shape of public path, so one redirect each and one header rule, for any host
@@ -915,4 +1003,17 @@ test('serves a single tenant on every host, previews and all, with nothing in th
   assert.equal(headers[0].missing, undefined)
   assert.ok(appliesTo(headers, '/login', preview()))
   assert.equal(appliesTo(headers, '/api/x', preview()), false)
+})
+
+test('pushes a hard segment off its place in a path the chain left alone, tenant or not', () => {
+  const flags = normalizeHardFlags({ beta: { values: ['secret'] } }, config)
+  const chain = [...rewrites, ...hardFlagRewrites(config, flags, options).beforeFiles]
+  // next.svg and oidc are left alone, so they would match app/[locale]/…/beta/…
+  assert.equal(resolve(chain, '/next.svg/-/-/beta/login'), '/-/next.svg/-/-/beta/login')
+  assert.equal(resolve(chain, '/oidc/a/b/beta'), '/-/oidc/a/b/beta')
+  // a path the chain did localize is the quarantine's, as before
+  assert.equal(resolve(chain, '/fr/beta/login'), '/fr/-/-/-/beta/login')
+  assert.equal(resolve(chain, '/fr/login', { cookie: 'beta=secret' }), '/fr/-/-/beta/login')
+  // and what is left alone without one in that place stays as it is
+  assert.equal(resolve(chain, '/oidc/a/b/c/beta'), '/oidc/a/b/c/beta')
 })

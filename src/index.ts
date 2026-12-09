@@ -24,7 +24,7 @@ export {
   stylesheetFile,
   TENANT_ENV,
   TENANT_EXCLUDED,
-  TENANT_FROM_PATH,
+  TENANT_MARKERS,
 } from './config.ts'
 
 export type { Href, Tenant } from './hrefs.ts'

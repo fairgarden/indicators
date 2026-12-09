@@ -256,7 +256,7 @@ export const createNavigation = <C extends IndicatorsConfig>(
     const router = useRouter()
     const pathname = usePathname()
     const toHref = useHref()
-    const tenant = decodeTenant(useParams<Record<string, string | string[]>>()?.tenant)
+    const tenant = asString(useParams<Record<string, string | string[]>>()?.tenant)
     return useCallback(
       (locale: Locale<C>) => {
         if (config.locales.length === 0) {
@@ -266,17 +266,16 @@ export const createNavigation = <C extends IndicatorsConfig>(
         // `usePathname` is the public URL: the mount, the tenant on a
         // preview host, the locale prefix if any, and the page. Keep the
         // page, and let the href carry the rest.
-        const strip = (path: string, prefix: string): string =>
-          prefix && (path === prefix || path.startsWith(`${prefix}/`))
-            ? path.slice(prefix.length) || '/'
-            : path
-        const unmounted = strip(pathname ?? '/', mount)
-        const inTenant = config.tenant && tenant?.inPath ? strip(unmounted, `/${tenant.host}`) : unmounted
-        const { pathname: page } = splitLocale(config, inTenant)
+        const current = pathname ?? '/'
+        const unmounted =
+          mount && (current === mount || current.startsWith(`${mount}/`))
+            ? current.slice(mount.length) || '/'
+            : current
+        const { pathname: page } = splitLocale(config, unmounted, tenant)
         const rest = typeof location === 'undefined' ? '' : `${location.search}${location.hash}`
         router.push(toHref(`${page}${rest}`, locale))
       },
-      [pathname, router, toHref, tenant?.host, tenant?.inPath]
+      [pathname, router, toHref, tenant]
     )
   }
 

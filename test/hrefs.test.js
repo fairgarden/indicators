@@ -96,31 +96,61 @@ import { decodeTenant, tenantHref, tenantPath } from '../dist/hrefs.js'
 const tenanted = normalizeConfig({ tenant: { exclude: ['health'] }, locales: ['en', 'fr'], defaultLocale: 'en' })
 
 test('decodes a tenant segment to its hostname, and whether it came from the path', () => {
-  assert.deepEqual(decodeTenant('acme.org'), { host: 'acme.org', inPath: false })
-  assert.deepEqual(decodeTenant('~acme.org'), { host: 'acme.org', inPath: true })
-  assert.deepEqual(decodeTenant('localhost'), { host: 'localhost', inPath: false })
-  for (const segment of ['-', '~~acme.org', 'Acme.org', 'acme.org.', 'acme..org', '~', '', undefined, ['acme.org']]) {
+  assert.deepEqual(decodeTenant('host~acme.org'), { host: 'acme.org', inPath: false })
+  assert.deepEqual(decodeTenant('path~acme.org'), { host: 'acme.org', inPath: true })
+  assert.deepEqual(decodeTenant('host~localhost'), { host: 'localhost', inPath: false })
+  // only the rewrites write a marker: a segment without one is a path they left alone
+  for (const segment of [
+    'acme.org',
+    'health',
+    'favicon.ico',
+    '-',
+    'path~path~acme.org',
+    'path~host~acme.org',
+    'host~Acme.org',
+    'host~acme.org.',
+    'host~acme..org',
+    'host~',
+    '~acme.org',
+    '',
+    undefined,
+    ['host~acme.org'],
+  ]) {
     assert.equal(decodeTenant(segment), undefined, String(segment))
   }
 })
 
 test('carries the tenant only where it came from the path', () => {
-  assert.equal(tenantPath(tenanted, '/login', '~acme.org'), '/acme.org/login')
-  assert.equal(tenantPath(tenanted, '/', '~acme.org'), '/acme.org/')
-  assert.equal(tenantPath(tenanted, '/fr/login?x=1', '~acme.org'), '/acme.org/fr/login?x=1')
-  assert.equal(tenantPath(tenanted, '/login', 'acme.org'), '/login')
+  assert.equal(tenantPath(tenanted, '/login', 'path~acme.org'), '/acme.org/login')
+  assert.equal(tenantPath(tenanted, '/', 'path~acme.org'), '/acme.org/')
+  assert.equal(tenantPath(tenanted, '/fr/login?x=1', 'path~acme.org'), '/acme.org/fr/login?x=1')
+  assert.equal(tenantPath(tenanted, '/login', 'host~acme.org'), '/login')
   // an API's public path has the tenant first too, on a preview
-  assert.equal(tenantPath(tenanted, '/api/orders', '~acme.org'), '/acme.org/api/orders')
+  assert.equal(tenantPath(tenanted, '/api/orders', 'path~acme.org'), '/acme.org/api/orders')
   // what is served without one, and what is not the app's, stays
   for (const href of ['/health', '/_next/x', 'https://example.com/x', '//cdn.example/x', '#top', 'about']) {
-    assert.equal(tenantPath(tenanted, href, '~acme.org'), href)
+    assert.equal(tenantPath(tenanted, href, 'path~acme.org'), href)
   }
   // never twice
-  assert.equal(tenantPath(tenanted, '/acme.org/login', '~acme.org'), '/acme.org/login')
+  assert.equal(tenantPath(tenanted, '/acme.org/login', 'path~acme.org'), '/acme.org/login')
   // nothing without a tenant segment in the config
-  assert.equal(tenantPath(config, '/login', '~acme.org'), '/login')
-  assert.deepEqual(tenantHref(tenanted, { pathname: '/login', query: { a: 1 } }, '~acme.org'), {
+  assert.equal(tenantPath(config, '/login', 'path~acme.org'), '/login')
+  assert.deepEqual(tenantHref(tenanted, { pathname: '/login', query: { a: 1 } }, 'path~acme.org'), {
     pathname: '/acme.org/login',
     query: { a: 1 },
   })
+})
+
+test('leaves what is served without a tenant unlocalized', () => {
+  assert.equal(localizePath(tenanted, '/health', 'fr'), '/health')
+  assert.equal(localizePath(tenanted, '/health/live?x=1', 'fr'), '/health/live?x=1')
+  assert.equal(localizePath(tenanted, '/healthy', 'fr'), '/fr/healthy')
+})
+
+test('takes a tenant in front of the path off before the locale, given the page\'s tenant', () => {
+  assert.deepEqual(splitLocale(tenanted, '/acme.org/fr/login', 'path~acme.org'), { locale: 'fr', pathname: '/login' })
+  assert.deepEqual(splitLocale(tenanted, '/acme.org', 'path~acme.org'), { locale: undefined, pathname: '/' })
+  assert.deepEqual(splitLocale(tenanted, '/fr/login', 'host~acme.org'), { locale: 'fr', pathname: '/login' })
+  // without it, the tenant is the path's first segment
+  assert.deepEqual(splitLocale(tenanted, '/acme.org/fr/login'), { locale: undefined, pathname: '/acme.org/fr/login' })
 })

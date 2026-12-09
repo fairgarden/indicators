@@ -21,16 +21,24 @@ is [`negotiate`](/functions/href) for any list of locales.
 localizePath(config, pathname, locale): string
 localizeHref(config, href, locale): Href
 mountHref(href, mount): Href
+decodeTenant(segment): { host: string; inPath: boolean } | undefined
+tenantPath(config, pathname, segment): string
+tenantHref(config, href, segment): Href
+isHostname(value): boolean
 ```
 
 `config` is `indicators.config`. `mountHref` moves a path under a mount by
 the rule `prefixHref` in `@fairgarden/monolith/link` uses: only paths
 rooted at `/`, never twice, and `/identity` is not under `/id`.
+`decodeTenant` reads a [tenant](/overview/tenants) segment, and refuses one
+the rewrites did not write. `tenantPath` and `tenantHref` put the tenant in
+front of a path when the page's segment says it came from the path.
 
 ## Routes
 
 ```ts
 indicatorsRewrites(config, options?): Rewrite[]
+tenantRewrites(config, options?): Rewrite[]
 indicatorsRedirects(config, options?): Redirect[]
 stylesheetHeaders(config): Header[]
 stylesheetPreloadHeaders(config, options?): Header[]
@@ -40,12 +48,20 @@ clientHintHeaders(config, hardFlags?, options?): Header[]
 And from `@fairgarden/indicators/withFairGardenIndicators`:
 
 ```ts
-detectExclusions(root, underSegment = true): { exclude: string[]; excludeStems: string[] }
+detectExclusions(root, underSegment = true, tenant?: { underSegment: boolean }): {
+  exclude: string[]
+  excludeStems: string[]
+  underTenant?: { exclude: string[]; excludeStems: string[] }
+}
 ```
 
 `underSegment` is whether the routes sit under an indicator segment; the
 plugin passes `false` for a tree with `segments: []`, whose top-level
-directories are the routes rather than paths outside the tree.
+directories are the routes rather than paths outside the tree. With
+`tenant`, what it finds at the top of `app/` is served without a tenant,
+and `underTenant` is what it finds at the top of `app/[tenant]/`, where
+`tenant.underSegment` says whether the routes there sit under another
+segment.
 
 What [`withFairGardenIndicators`](/functions/withFairGardenIndicators)
 puts into the config, as data: the [chain](/overview/rewrites), the
@@ -53,10 +69,13 @@ redirects, the cache policy and preload of each
 [stylesheet](/overview/stylesheets), the `Accept-CH` (and, with
 `options.critical`, `Critical-CH`) for the [client hints](/overview/indicators)
 the indicators and hard flags read, and what a look at an app directory adds to `options.exclude`
-and `options.excludeStems`. Useful for asserting on the exact routes, or
+and `options.excludeStems` (and `options.underTenant`). Useful for asserting on the exact routes, or
 for feeding them to Next's `checkCustomRoutes` in a test.
 
 ## Constants
 
 `ALWAYS_EXCLUDED` is `['_next', 'api', '.well-known']`, and
-`EMPTY_SEGMENT` is `'-'`.
+`EMPTY_SEGMENT` is `'-'`. For [tenants](/overview/tenants):
+`TENANT_EXCLUDED` is `['_next']`, `PREVIEW_HOSTS` is `['localhost',
+'*.localhost', '127.0.0.1', '*.vercel.app']`, `TENANT_MARKERS` is
+`{ host: 'host~', path: 'path~' }`, and `TENANT_ENV` is `'FG_TENANT'`.

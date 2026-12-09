@@ -222,20 +222,22 @@ test('prerenders only the common preference values, and serves the rest on deman
 
 test('reads the tenant\'s hostname from either form of the segment', async () => {
   const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en', segments: ['tenant', 'locale'] })
-  assert.equal(await site.tenant.read({ tenant: 'acme.org' }), 'acme.org')
-  assert.equal(await site.tenant.read(Promise.resolve({ tenant: '~acme.org' })), 'acme.org')
-  for (const tenant of ['-', 'Acme.org', '~~acme.org', undefined]) {
+  assert.equal(await site.tenant.read({ tenant: 'host~acme.org' }), 'acme.org')
+  assert.equal(await site.tenant.read(Promise.resolve({ tenant: 'path~acme.org' })), 'acme.org')
+  // anything the rewrites did not write: a path they left alone, the empty
+  // segment, a hostname without its marker
+  for (const tenant of ['acme.org', 'health', 'favicon.ico', '-', 'host~Acme.org', 'path~path~acme.org', undefined]) {
     await assert.rejects(site.tenant.read({ tenant }), isNotFound, String(tenant))
   }
-  assert.deepEqual(await site.read({ tenant: '~acme.org', locale: 'fr' }), {
+  assert.deepEqual(await site.read({ tenant: 'path~acme.org', locale: 'fr' }), {
     tenant: 'acme.org',
     locale: 'fr',
     prefs: {},
     flags: {},
   })
   const seen = []
-  await site.tenant.layout((props) => seen.push(props))({ children: 'kids', params: { tenant: 'acme.org' } })
-  assert.deepEqual(seen[0], { children: 'kids', params: { tenant: 'acme.org' }, tenant: 'acme.org' })
+  await site.tenant.layout((props) => seen.push(props))({ children: 'kids', params: { tenant: 'host~acme.org' } })
+  assert.deepEqual(seen[0], { children: 'kids', params: { tenant: 'host~acme.org' }, tenant: 'acme.org' })
   assert.equal(await indicators.tenant.read({}), undefined)
   assert.deepEqual(indicators.tenant.generateStaticParams(), [])
 })
@@ -250,24 +252,33 @@ test('prerenders only the tenants it is told to, on their own domains', () => {
     defaultLocale: 'en',
     segments: ['tenant', 'locale'],
   })
-  assert.deepEqual(some.tenant.generateStaticParams(), [{ tenant: 'acme.org' }, { tenant: 'shop.org' }])
+  assert.deepEqual(some.tenant.generateStaticParams(), [{ tenant: 'host~acme.org' }, { tenant: 'host~shop.org' }])
   assert.deepEqual(some.generateStaticParams(), [
-    { tenant: 'acme.org', locale: 'en' },
-    { tenant: 'shop.org', locale: 'en' },
+    { tenant: 'host~acme.org', locale: 'en' },
+    { tenant: 'host~shop.org', locale: 'en' },
   ])
 })
 
 test('builds an href that carries the tenant on a preview, given the page\'s params', () => {
   const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
-  assert.equal(site.href('/login', 'fr', { tenant: '~acme.org', locale: 'fr' }), '/acme.org/fr/login')
-  assert.equal(site.href('/login', 'fr', { tenant: 'acme.org', locale: 'fr' }), '/fr/login')
+  assert.equal(site.href('/login', 'fr', { tenant: 'path~acme.org', locale: 'fr' }), '/acme.org/fr/login')
+  assert.equal(site.href('/login', 'fr', { tenant: 'host~acme.org', locale: 'fr' }), '/fr/login')
   assert.equal(site.href('/login', 'fr'), '/fr/login')
+})
+
+test('splits the locale off a preview\'s path, given the page\'s params', () => {
+  const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
+  assert.deepEqual(site.splitLocale('/acme.org/fr/overview', { tenant: 'path~acme.org' }), {
+    locale: 'fr',
+    pathname: '/overview',
+  })
+  assert.deepEqual(site.splitLocale('/fr/overview', { tenant: 'host~acme.org' }), { locale: 'fr', pathname: '/overview' })
 })
 
 test('prerenders the single tenant, and reads it like any other', async () => {
   const site = createIndicators({ tenant: 'acme.org', locales: ['en'], defaultLocale: 'en', segments: ['tenant', 'locale'] })
-  assert.deepEqual(site.generateStaticParams(), [{ tenant: 'acme.org', locale: 'en' }])
-  assert.equal(await site.tenant.read({ tenant: 'acme.org' }), 'acme.org')
-  // its links never carry it: the segment is never marked
-  assert.equal(site.href('/login', 'en', { tenant: 'acme.org' }), '/login')
+  assert.deepEqual(site.generateStaticParams(), [{ tenant: 'host~acme.org', locale: 'en' }])
+  assert.equal(await site.tenant.read({ tenant: 'host~acme.org' }), 'acme.org')
+  // its links never carry it: it is never in the path
+  assert.equal(site.href('/login', 'en', { tenant: 'host~acme.org' }), '/login')
 })

@@ -2,7 +2,7 @@ import {
   DEFAULT_STYLESHEET,
   escapeRegExp,
   stylesheetFile,
-  TENANT_FROM_PATH,
+  TENANT_MARKERS,
   type NormalizedConfig,
   type NormalizedHardFlag,
   type NormalizedIndicator,
@@ -113,22 +113,30 @@ const hasSegment = (config: NormalizedConfig, segment: Segment): boolean =>
 const firstSegment = (pathname: string): string => pathname.split('/')[1] ?? ''
 
 /**
- * The tenant segment as a source and a destination, `/:tenant(...)` and
- * `/:tenant`, or empty without one. Its param carries the lookahead for
- * what is served without a tenant, so `/_next/static/x.js` is never taken
- * for a tenant and a path.
+ * The tenant segment as the tenant step leaves it, behind one of
+ * `TENANT_MARKERS`, as a source and a destination; empty without a tenant.
+ * The marker anchors every later step: a path the tenant step left alone —
+ * `/_next/…`, a file in `public/`, `/health/…` — never starts with one.
  */
-const tenantPath = (
+const tenantPath = (config: NormalizedConfig): { source: string; destination: string } =>
+  config.tenant
+    ? {
+        source: `/:tenant((?:${Object.values(TENANT_MARKERS).map(escapeRegExp).join('|')})[^/]+)`,
+        destination: '/:tenant',
+      }
+    : { source: '', destination: '' }
+
+/**
+ * A tenant at the front of a public path, as a preview host has it: any
+ * first segment that is not served without a tenant.
+ */
+const publicTenant = (
   config: NormalizedConfig,
-  options: RewriteOptions,
-  anchored = true
-): { source: string; destination: string } => {
-  if (!config.tenant) return { source: '', destination: '' }
-  return {
-    source: anchored ? `/:tenant((?!${excluded(config, options, 'outside')})[^/]+)` : '/:tenant',
-    destination: '/:tenant',
-  }
-}
+  options: RewriteOptions
+): { source: string; destination: string } => ({
+  source: `/:tenant((?!${excluded(config, options, 'outside')})[^/]+)`,
+  destination: '/:tenant',
+})
 
 /**
  * The path up to and including the last indicator segment, as a source and
@@ -140,7 +148,7 @@ const tenantPath = (
  * itself, or a file in `public/`, does not start with one. Without, the
  * first segment's param carries the same lookahead the locale step uses,
  * so `/_next/static/x.js` is never mistaken for two indicator segments. A
- * tenant goes in front, with a lookahead of its own.
+ * tenant goes in front, anchored by its marker.
  */
 const segmentPath = (
   config: NormalizedConfig,
@@ -149,7 +157,7 @@ const segmentPath = (
   /** Off for a source that something else anchors, such as the marker a cleanup looks for. */
   anchored = true
 ): { source: string; destination: string } => {
-  const tenant = tenantPath(config, options, anchored)
+  const tenant = tenantPath(config)
   let source = tenant.source
   let destination = tenant.destination
   let first = true
@@ -172,13 +180,20 @@ const segmentPath = (
 
 interface Names {
   names: string[]
+  /** Metadata routes Next serves under their name with an extension. */
   stems: string[]
+  /** Stylesheets at the root, served beside their files: `theme.css`, `theme.dark.css`. */
+  sheets: string[]
 }
 
-const merge = (...lists: Names[]): Names => ({
-  names: [...new Set(lists.flatMap((list) => list.names))].filter((name) => name !== ''),
-  stems: [...new Set(lists.flatMap((list) => list.stems))].filter((stem) => stem !== ''),
-})
+const merge = (...lists: Partial<Names>[]): Names => {
+  const all = (key: keyof Names) =>
+    [...new Set(lists.flatMap((list) => list[key] ?? []))].filter((entry) => entry !== '')
+  return { names: all('names'), stems: all('stems'), sheets: all('sheets') }
+}
+
+/** The extensions Next serves a metadata file with. */
+const METADATA_EXTENSIONS = 'ico|png|jpe?g|gif|svg|xml|txt|json|webmanifest'
 
 /**
  * Where a path is left alone.
@@ -215,21 +230,19 @@ const excluded = (
   const inDirectory = sheets.filter((sheet) => sheet.href.indexOf('/', 1) !== -1)
   const atRoot = sheets.filter((sheet) => sheet.href.indexOf('/', 1) === -1)
 
-  const files: Names = {
+  const files: Partial<Names> = {
     names: [...(options.exclude ?? []), ...inDirectory.map((sheet) => firstSegment(sheet.href))],
-    stems: [...(options.excludeStems ?? []), ...atRoot.map((sheet) => sheet.base.slice(1))],
+    stems: [...(options.excludeStems ?? [])],
+    sheets: atRoot.map((sheet) => sheet.base.slice(1)),
   }
-  const routes: Names = {
-    names: [...(pages ? [] : config.locales), ...config.exclude],
-    stems: [],
-  }
+  const routes: Partial<Names> = { names: [...(pages ? [] : config.locales), ...config.exclude] }
 
   let found: Names
   if (!config.tenant) {
     found = merge(files, routes)
   } else {
     // `api` too: its tenant comes after it, so it never starts a tenant's path.
-    const outside = merge(files, { names: [...config.tenant.exclude, API], stems: [] })
+    const outside = merge(files, { names: [...config.tenant.exclude, API] })
     const inside = merge(routes, {
       names: [...(options.underTenant?.exclude ?? [])],
       stems: [...(options.underTenant?.excludeStems ?? [])],
@@ -237,9 +250,19 @@ const excluded = (
     found = where === 'outside' ? outside : where === 'inside' ? inside : merge(outside, inside)
   }
 
+  // With a tenant, a preview's first segment is a hostname, and
+  // `icon.example.com` is a tenant, not an icon: a file is its name with
+  // the extensions it is served with, or a directory of that name.
+  const strict = config.tenant !== undefined
+  const loose = (stem: string) => `${escapeRegExp(stem)}(?:\\.[^/]*)?(?:/|$)`
   return [
     ...found.names.map((name) => `${escapeRegExp(name)}(?:/|$)`),
-    ...found.stems.map((stem) => `${escapeRegExp(stem)}(?:\\.[^/]*)?(?:/|$)`),
+    ...found.stems.map((stem) =>
+      strict ? `${escapeRegExp(stem)}(?:\\.(?:${METADATA_EXTENSIONS}))?(?:/|$)` : loose(stem)
+    ),
+    ...found.sheets.map((stem) =>
+      strict ? `${escapeRegExp(stem)}(?:\\.[^/.]+)?\\.css(?:/|$)` : loose(stem)
+    ),
   ].join('|')
 }
 
@@ -257,26 +280,31 @@ const API = 'api'
  */
 const previewHost = (config: NormalizedConfig): Has[] =>
   config.tenant?.previewPattern && config.tenant.single === undefined
-    ? [{ type: 'host', value: `(?:${config.tenant.previewPattern})` }]
+    ? [{ type: 'host', value: config.tenant.previewPattern }]
     : []
 
 /**
- * Step 0, with a tenant: give every path one.
+ * Step 0, with a tenant: give every path one, behind its marker.
  *
  * On a preview host the tenant is the first segment of the public path
- * already, and only gets its marker, so its pages are cached apart from the
- * same tenant's on its own domain, whose links leave the tenant out. On any
- * other host the host is the tenant, put in front of the path; a path that
- * names another tenant there gets the locale after it like any other path,
- * and matches nothing. A request with no host at all gets the empty
- * segment, which no tenant is, so an internal path cannot be asked for
- * without one.
+ * already, and gets `path~`: `/acme.org/login` becomes `/path~acme.org/login`.
+ * On any other host the host is the tenant, put in front of the path behind
+ * `host~`; a path that names another tenant there gets the locale after it
+ * like any other path, and matches nothing. The two are cached apart, since
+ * links carry the tenant on a preview and leave it out on its own domain.
  *
- * An API gets its tenant after `/api` instead: `/api/orders` on a tenant's
- * domain and `/acme.org/api/orders` on a preview, the same public paths a
- * page would have, become `/api/acme.org/orders` and `/api/~acme.org/orders`.
- * On a preview, a path that already starts with `/api` — the internal form
- * — gets the empty segment for its tenant first.
+ * Only these steps write a marker, every later step needs one, and `read`
+ * refuses a segment without one. So a path left alone here — `/_next/…`, a
+ * file in `public/`, `/health/…` beside `app/[tenant]/` — can never reach
+ * a tenant's pages, however it goes on. A request with no host at all gets
+ * the empty segment instead, which is no tenant, so an internal path cannot
+ * be asked for without one either.
+ *
+ * An API gets its tenant after `/api`: `/api/orders` on a tenant's domain
+ * and `/acme.org/api/orders` on a preview, the same public paths a page
+ * would have, become `/api/host~acme.org/orders` and
+ * `/api/path~acme.org/orders`. A path that already starts with `/api` on a
+ * preview, or without a host, gets the empty segment for its tenant.
  *
  * With a single tenant there is no condition at all: every path on every
  * host gets that tenant, as a tenant's own domain would.
@@ -286,6 +314,15 @@ const previewHost = (config: NormalizedConfig): Has[] =>
 export const tenantRewrites = (config: NormalizedConfig, options: RewriteOptions = {}): Rewrite[] => {
   if (!config.tenant) return []
   const { single } = config.tenant
+
+  // A name served without a tenant that looked like a marked one would
+  // reach the tenant's pages as it is.
+  for (const name of [...(options.exclude ?? []), ...config.tenant.exclude]) {
+    if (Object.values(TENANT_MARKERS).some((marker) => name.startsWith(marker))) {
+      throw new Error(`${JSON.stringify(name)} is served without a tenant, but would be taken for one.`)
+    }
+  }
+
   const outside = excluded(config, options, 'outside')
   const preview = previewHost(config)
   const own: Pick<Rewrite, 'has' | 'missing'> =
@@ -296,30 +333,28 @@ export const tenantRewrites = (config: NormalizedConfig, options: RewriteOptions
         }
       : {}
   // A hostname has no character a destination would read as anything else.
-  const tenant = single === undefined ? '/:tenant' : `/${single}`
+  const tenant = `/${TENANT_MARKERS.host}${single ?? ':tenant'}`
+  const fromPath = publicTenant(config, options)
   const api = !config.tenant.exclude.includes(API)
+  const hostless: Has[] = [{ type: 'host', value: '.+' }]
 
   return [
     ...(preview.length > 0
       ? [
           ...(api
             ? [
+                { source: `/${API}/:path*`, has: preview, destination: `/${API}/${EMPTY_SEGMENT}/:path*` },
                 {
-                  source: `/${API}/:path*`,
+                  source: `${fromPath.source}/${API}/:path*`,
                   has: preview,
-                  destination: `/${API}/${EMPTY_SEGMENT}/:path*`,
-                },
-                {
-                  source: `/:tenant((?!${outside})[^/]+)/${API}/:path*`,
-                  has: preview,
-                  destination: `/${API}/${TENANT_FROM_PATH}:tenant/:path*`,
+                  destination: `/${API}/${TENANT_MARKERS.path}:tenant/:path*`,
                 },
               ]
             : []),
           {
-            source: `/:tenant((?!${outside})[^/]+)/:path*`,
+            source: `${fromPath.source}/:path*`,
             has: preview,
-            destination: `/${TENANT_FROM_PATH}:tenant/:path*`,
+            destination: `/${TENANT_MARKERS.path}:tenant/:path*`,
           },
         ]
       : []),
@@ -328,10 +363,13 @@ export const tenantRewrites = (config: NormalizedConfig, options: RewriteOptions
     { source: '/', ...own, destination: tenant },
     ...(single === undefined
       ? [
+          ...(api
+            ? [{ source: `/${API}/:path*`, missing: hostless, destination: `/${API}/${EMPTY_SEGMENT}/:path*` }]
+            : []),
           {
-            source: '/:path*',
-            missing: [{ type: 'host' as const, value: '.+' }],
-            destination: `/${EMPTY_SEGMENT}/:path*`,
+            source: `/:path((?!${outside}).+)`,
+            missing: hostless,
+            destination: `/${EMPTY_SEGMENT}/:path`,
           },
         ]
       : []),
@@ -348,7 +386,7 @@ export const localeRewrites = (config: NormalizedConfig, options: RewriteOptions
   const empty = `/${EMPTY_SEGMENT}`.repeat(
     config.segments.filter((segment) => segment === 'prefs' || segment === 'flags').length
   )
-  const tenant = tenantPath(config, options)
+  const tenant = tenantPath(config)
   const root = tenant.source || '/'
   const inside = excluded(config, options, 'inside')
 
@@ -693,6 +731,23 @@ export const hardFlagRewrites = (
     return { beforeFiles: [quarantine, ...inject], fallback }
   }
 
+  // A path the steps before left alone — a file in `public/`, a route beside
+  // the tree, and with a tenant one with no host — is never rewritten into
+  // the tree, but Next still matches it against the tree's routes:
+  // `/health/en/-/-/beta/login` is the beta login for a locale, or a
+  // tenant, called `health`. `read` refuses that, but Next renders a page
+  // alongside the layout that refuses it and sends what the page rendered,
+  // so the hard segment is pushed off its place in such a path as well.
+  const leftAlone = [
+    excluded(config, options, 'outside'),
+    ...(config.tenant ? [`${escapeRegExp(EMPTY_SEGMENT)}(?:/|$)`] : []),
+  ].join('|')
+  const between = Array.from({ length: config.segments.length - 1 }, (_, at) => `/:s${at}`).join('')
+  const stray: Rewrite = {
+    source: `/:first((?=${leftAlone})[^/]+)${between}/:hard(${alternation(hardFlags.map((flag) => flag.key))})/:path*`,
+    destination: `/${EMPTY_SEGMENT}/:first${between}/:hard/:path*`,
+  }
+
   const inject = [...hardFlags].reverse().map(
     (flag): Rewrite => ({
       source: `${base.source}/:path*`,
@@ -711,7 +766,7 @@ export const hardFlagRewrites = (
     })
     .reverse()
 
-  return { beforeFiles: [quarantine, ...inject], fallback }
+  return { beforeFiles: [quarantine, stray, ...inject], fallback }
 }
 
 /**
@@ -747,7 +802,7 @@ export const indicatorsRedirects = (
       condition: config.tenant && preview.length > 0 ? { missing: preview } : {},
     },
     ...(config.tenant && preview.length > 0
-      ? [{ tenant: tenantPath(config, options), where: 'inside' as const, condition: { has: preview } }]
+      ? [{ tenant: publicTenant(config, options), where: 'inside' as const, condition: { has: preview } }]
       : []),
   ]
 

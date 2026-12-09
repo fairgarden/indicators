@@ -174,14 +174,14 @@ const tenantSite = createIndicators({ tenant: true, locales: ['en', 'fr'], defau
 
 test('puts the tenant into hrefs on a preview, between the locale and the mount', () => {
   const { Link } = createNavigation(tenantSite, { mount: '/id' })
-  const previewPage = { tenant: '~acme.org', locale: 'fr', prefs: '-', flags: '-' }
+  const previewPage = { tenant: 'path~acme.org', locale: 'fr', prefs: '-', flags: '-' }
   assert.equal(onPage(previewPage, createElement(Link, { href: '/about' }, 'x')), '<a href="/id/acme.org/fr/about">x</a>')
   assert.equal(
     onPage(previewPage, createElement(Link, { href: '/about', locale: 'en' }, 'x')),
     '<a href="/id/acme.org/about">x</a>'
   )
   // on the tenant's own domain the host says which tenant it is
-  const ownPage = { tenant: 'acme.org', locale: 'fr', prefs: '-', flags: '-' }
+  const ownPage = { tenant: 'host~acme.org', locale: 'fr', prefs: '-', flags: '-' }
   assert.equal(onPage(ownPage, createElement(Link, { href: '/about' }, 'x')), '<a href="/id/fr/about">x</a>')
 })
 
@@ -192,8 +192,8 @@ test('reports the tenant\'s hostname, whichever form the segment has', () => {
     seen = useIndicators()
     return null
   }
-  onPage({ tenant: '~acme.org', locale: 'fr', prefs: '-', flags: '-' }, createElement(Probe))
+  onPage({ tenant: 'path~acme.org', locale: 'fr', prefs: '-', flags: '-' }, createElement(Probe))
   assert.equal(seen.tenant, 'acme.org')
-  onPage({ tenant: 'shop.org', locale: 'en', prefs: '-', flags: '-' }, createElement(Probe))
+  onPage({ tenant: 'host~shop.org', locale: 'en', prefs: '-', flags: '-' }, createElement(Probe))
   assert.equal(seen.tenant, 'shop.org')
 })

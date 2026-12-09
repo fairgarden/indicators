@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import {
   normalizeConfig,
+  TENANT_MARKERS,
   type Definitions,
   type IndicatorsConfig,
   type NormalizedConfig,
@@ -156,7 +157,8 @@ export interface Indicators<C extends IndicatorsConfig> {
   /**
    * The tenant segment: `read` gives the hostname of the site the page is
    * for, whether it came from the host or, on a preview, from the path, and
-   * calls `notFound()` when the segment is no hostname. Whether that tenant
+   * calls `notFound()` for a segment the rewrites did not write — one
+   * without a marker, or without a hostname behind it. Whether that tenant
    * exists is the app's to say. For an app that serves one site,
    * `generateStaticParams` is empty and `read` is undefined.
    */
@@ -189,8 +191,15 @@ export interface Indicators<C extends IndicatorsConfig> {
    * href then carries the tenant, as every link there has to.
    */
   href: <T extends Href>(href: T, locale: Locale<C>, params?: Params) => T
-  /** The locale a public path starts with, if any, and the path without it. */
-  splitLocale: (pathname: string) => { locale: Locale<C> | undefined; pathname: string }
+  /**
+   * The locale a public path starts with, if any, and the path without it.
+   * With a tenant, pass the page's params too, so a tenant in front of the
+   * path, as on a preview, is taken off first.
+   */
+  splitLocale: (
+    pathname: string,
+    params?: Params
+  ) => { locale: Locale<C> | undefined; pathname: string }
   /** The supported locale an `Accept-Language` header asks for, else the default. */
   negotiate: (acceptLanguage: string | null | undefined) => CurrentLocale<C>
 }
@@ -317,7 +326,9 @@ export const createIndicators = <const C extends IndicatorsConfig>(
 
     tenant: {
       generateStaticParams: () =>
-        (normalized.tenant?.prerender ?? []).map((tenant) => ({ tenant })),
+        (normalized.tenant?.prerender ?? []).map((host) => ({
+          tenant: `${TENANT_MARKERS.host}${host}`,
+        })),
       read: readTenant,
       layout:
         (render) =>
@@ -344,7 +355,7 @@ export const createIndicators = <const C extends IndicatorsConfig>(
       if (normalized.segments.length === 0) return []
       // No tenant prerendered, no page: each renders on its first request.
       const tenants: Array<string | undefined> = hasTenant
-        ? (normalized.tenant?.prerender ?? [])
+        ? (normalized.tenant?.prerender ?? []).map((host) => `${TENANT_MARKERS.host}${host}`)
         : [undefined]
       const locales: Array<string | undefined> = hasLocale ? normalized.locales : [undefined]
       const prefsSegments = normalized.segments.includes('prefs')
@@ -388,8 +399,11 @@ export const createIndicators = <const C extends IndicatorsConfig>(
 
     href: (href, locale, params) =>
       tenantHref(normalized, localizeHref(normalized, href, locale), params?.tenant),
-    splitLocale: (pathname) =>
-      splitLocale(normalized, pathname) as { locale: L | undefined; pathname: string },
+    splitLocale: (pathname, params) =>
+      splitLocale(normalized, pathname, params?.tenant) as {
+        locale: L | undefined
+        pathname: string
+      },
     negotiate: (acceptLanguage) =>
       (normalized.defaultLocale === undefined
         ? undefined

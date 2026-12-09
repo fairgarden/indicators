@@ -84,7 +84,8 @@ that is the [proxy's](/overview/locales) call.
 
 [Hard flags](/overview/hard-flags) add three kinds of step. After the
 chain, still in `beforeFiles`: a public path whose first segment names a
-hard flag is quarantined behind an empty segment, then each flag whose
+hard flag is quarantined behind an empty segment, as is a path the chain
+left alone with a hard flag's name where the hard segment goes, then each flag whose
 cookie or header matches injects its segment after the flags. And in
 `fallback`, applied only once no route matched: one strip per flag, so a
 page with no version under the segment is served without it.

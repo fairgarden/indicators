@@ -230,7 +230,7 @@ test('puts the tenant first, and previews on Vercel and local hosts by default',
   assert.deepEqual(config.tenant, {
     single: undefined,
     previewHosts: ['localhost', '*.localhost', '127.0.0.1', '*.vercel.app'],
-    previewPattern: 'localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|[a-z0-9-]+\\.vercel\\.app',
+    previewPattern: '(?:localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|[a-z0-9-]+\\.vercel\\.app)',
     prerender: [],
     exclude: ['_next'],
   })
@@ -250,7 +250,7 @@ test('takes its own preview hosts, prerendered tenants and paths without a tenan
     },
     segments: ['tenant'],
   })
-  assert.equal(config.tenant.previewPattern, '[a-z0-9-]+\\.preview\\.acme\\.dev|staging\\.acme\\.dev')
+  assert.equal(config.tenant.previewPattern, '(?:[a-z0-9-]+\\.preview\\.acme\\.dev|staging\\.acme\\.dev)')
   assert.deepEqual(config.tenant.prerender, ['acme.org', 'shop.acme.org'])
   assert.deepEqual(config.tenant.exclude, ['_next', 'health'])
   assert.equal(normalizeConfig({ tenant: { previewHosts: [] } }).tenant.previewPattern, '')
@@ -262,7 +262,15 @@ test('refuses tenant settings that would misroute', () => {
     assert.throws(() => normalizeConfig({ tenant: single }), /tenant.single/, single)
     assert.throws(() => normalizeConfig({ tenant: { single } }), /tenant.single/, single)
   }
-  assert.throws(() => normalizeConfig({ tenant: { previewHosts: '*.vercel.app' } }), /list of hosts/)
+  // a string would be spread into its characters
+  assert.throws(() => normalizeConfig({ tenant: { previewHosts: '*.vercel.app' } }), /tenant.previewHosts must be a list/)
+  assert.throws(() => normalizeConfig({ tenant: { prerender: 'localhost' } }), /tenant.prerender must be a list/)
+  assert.throws(() => normalizeConfig({ tenant: { exclude: 'health' } }), /tenant.exclude must be a list/)
+  assert.throws(() => normalizeConfig({ locales: 'en', defaultLocale: 'en' }), /locales must be a list/)
+  assert.throws(() => normalizeConfig({ exclude: 'oidc' }), /exclude must be a list/)
+  // a locale starts a public path on a tenant's domain
+  assert.throws(() => normalizeConfig({ ...base, tenant: { exclude: ['fr'] } }), /"fr" is both a locale and in tenant.exclude/)
+  assert.throws(() => normalizeConfig({ tenant: { exclude: ['path~x.org'] } }), /would be taken for a tenant/)
   for (const host of ['localhost:3000', 'Preview.Vercel.App', '**.vercel.app', 'a*.vercel.app', '.vercel.app', '']) {
     assert.throws(() => normalizeConfig({ tenant: { previewHosts: [host] } }), /not a lowercase hostname/, host)
   }
