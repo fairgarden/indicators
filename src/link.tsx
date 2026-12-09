@@ -11,14 +11,7 @@ import {
   type MouseEvent,
 } from 'react'
 import { ONE_YEAR, type IndicatorsConfig, type NormalizedValue } from './config.ts'
-import {
-  decodeTenant,
-  localizeHref,
-  mountHref,
-  splitLocale,
-  tenantHref,
-  type Href,
-} from './hrefs.ts'
+import { decodeTenant, linkHref, splitLocale, type Href } from './hrefs.ts'
 import type {
   CurrentLocale,
   CurrentTenant,
@@ -223,7 +216,7 @@ export const createNavigation = <C extends IndicatorsConfig>(
     const tenant = asString(useParams<Record<string, string | string[]>>()?.tenant)
     return useCallback(
       <T extends Href>(href: T, locale: Locale<C> | undefined = current): T =>
-        mountHref(tenantHref(config, localizeHref(config, href, locale), tenant), mount),
+        linkHref(config, href, { locale, tenantSegment: tenant, mount }),
       [current, tenant]
     )
   }

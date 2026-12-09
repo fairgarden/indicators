@@ -112,7 +112,11 @@ export interface TenantDefinition {
   /**
    * The hostnames `generateStaticParams` prerenders. Defaults to none: a
    * tenant's pages render on their first request and are cached from then
-   * on. Only on its own domain; a preview renders on demand.
+   * on. Only on its own domain; a preview renders on demand. With `single`,
+   * that tenant alone, whatever this says.
+   *
+   * Like the rest of this config, the list is in the browser bundle, so
+   * every tenant's visitors can read it: list only tenants anyone may know.
    */
   prerender?: readonly string[]
   /**
@@ -629,8 +633,8 @@ const normalizeTenant = (tenant: IndicatorsConfig['tenant']): NormalizedTenant |
     previewHosts,
     previewPattern:
       previewHosts.length === 0 ? '' : `(?:${previewHosts.map(hostPattern).join('|')})`,
-    // The one tenant is always built ahead.
-    prerender: [...new Set([...(single === undefined ? [] : [single]), ...prerender])],
+    // The one tenant is always built ahead, and no other: no host serves one.
+    prerender: single === undefined ? [...new Set(prerender)] : [single],
     exclude: [...new Set(exclude)],
   }
 }

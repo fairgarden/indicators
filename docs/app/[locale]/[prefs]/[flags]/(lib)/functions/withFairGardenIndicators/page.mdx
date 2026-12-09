@@ -88,6 +88,18 @@ the top of `app/[tenant]/` for what is served under the tenant without a
 locale. Set it to `false` to name every excluded path in the config's
 `exclude` (and `tenant.exclude`) instead.
 
+Looking, it also reports what would not work, once per app, while the app
+builds:
+
+- the files a [stylesheet](/overview/stylesheets) indicator is rewritten to
+  that are missing from `public/`
+- image metadata files inside the tree, whose URL in the page's tags would
+  be an internal path; see [Metadata images](/overview/tenants#metadata-images)
+- routes beside the tree that cannot answer a path with a
+  [hard flag's](/overview/hard-flags) name where the hard segment goes
+- with a tenant, a `proxy.ts` from `createLocaleProxy` whose matcher does
+  not keep it off preview hosts; see [Tenants](/overview/tenants#the-locale-proxy)
+
 ## Why a separate entry point
 
 Next loads `next.config.ts` with Node itself, and this function reads the

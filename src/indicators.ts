@@ -9,7 +9,7 @@ import {
   type TenantDefinition,
   type Values,
 } from './config.ts'
-import { decodeTenant, localizeHref, splitLocale, tenantHref, type Href } from './hrefs.ts'
+import { decodeTenant, linkHref, splitLocale, type Href } from './hrefs.ts'
 import { negotiateLocale } from './negotiate.ts'
 import { decodeSegment, encodeSegment, staticSegments } from './segments.ts'
 
@@ -52,15 +52,24 @@ export type CurrentLocale<C extends IndicatorsConfig> = HasLocale<C> extends tru
   ? Locale<C>
   : undefined
 
-/** Whether the config has a tenant segment. */
-type HasTenant<C extends IndicatorsConfig> = C['tenant'] extends true | string | TenantDefinition
-  ? true
-  : false
+/**
+ * Whether a `tenant` setting gives a tenant segment. Distributes, so a
+ * widened `boolean` is `boolean`: maybe.
+ */
+type TenantPresent<T> = T extends true | string | TenantDefinition ? true : false
 
-/** The hostname of the tenant a page is for, or undefined for an app that serves one site. */
-export type CurrentTenant<C extends IndicatorsConfig> = HasTenant<C> extends true
+/** Whether the config has a tenant segment: `true`, `false`, or `boolean` when it depends. */
+type HasTenant<C extends IndicatorsConfig> = TenantPresent<C['tenant']>
+
+/**
+ * The hostname of the tenant a page is for; undefined for an app that serves
+ * one site, and either when the config does not say which at compile time.
+ */
+export type CurrentTenant<C extends IndicatorsConfig> = [HasTenant<C>] extends [true]
   ? string
-  : undefined
+  : [HasTenant<C>] extends [false]
+    ? undefined
+    : string | undefined
 
 /** Every preference's key, stylesheet-backed ones included, for `usePref`. */
 export type PrefKey<C extends IndicatorsConfig> = C['prefs'] extends Definitions
@@ -74,9 +83,11 @@ type HasSegment<C extends IndicatorsConfig, S extends 'prefs' | 'flags'> =
   C['segments'] extends readonly (infer T)[] ? (S extends T ? true : false) : true
 
 /** What the combined `generateStaticParams` returns: a key per segment the tree has. */
-export type StaticParams<C extends IndicatorsConfig> = (HasTenant<C> extends true
+export type StaticParams<C extends IndicatorsConfig> = ([HasTenant<C>] extends [true]
   ? { tenant: string }
-  : Record<never, never>) &
+  : [HasTenant<C>] extends [false]
+    ? Record<never, never>
+    : { tenant?: string }) &
   (HasLocale<C> extends true ? { locale: Locale<C> } : Record<never, never>) &
   (HasSegment<C, 'prefs'> extends true ? { prefs: string } : Record<never, never>) &
   (HasSegment<C, 'flags'> extends true ? { flags: string } : Record<never, never>)
@@ -398,7 +409,7 @@ export const createIndicators = <const C extends IndicatorsConfig>(
       normalized.stylesheets.map(({ key, kind, href, global }) => ({ key, kind, href, global })),
 
     href: (href, locale, params) =>
-      tenantHref(normalized, localizeHref(normalized, href, locale), params?.tenant),
+      linkHref(normalized, href, { locale, tenantSegment: params?.tenant }),
     splitLocale: (pathname, params) =>
       splitLocale(normalized, pathname, params?.tenant) as {
         locale: L | undefined

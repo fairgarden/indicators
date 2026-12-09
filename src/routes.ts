@@ -208,6 +208,16 @@ const METADATA_EXTENSIONS = 'ico|png|jpe?g|gif|svg|xml|txt|json|webmanifest'
 type Where = 'outside' | 'inside' | 'public'
 
 /**
+ * What `excluded` is asked about. `rewrite`: what the chain leaves alone,
+ * or has localized already, so a path starting with a locale is in it.
+ * `page`: what is no page, which leaves out what only the rewrites need — a
+ * path starting with a locale is a page, and so is `/theme` beside
+ * `/theme.css`, whose files have an extension. `stray`: what the chain
+ * leaves alone and never puts segments into, so not a locale.
+ */
+type Purpose = 'rewrite' | 'page' | 'stray'
+
+/**
  * A negative lookahead for everything a path may start with, at `where`,
  * and still not be localized. Each entry has to be a whole segment: `en`
  * must not exclude `/entries`.
@@ -216,17 +226,12 @@ const excluded = (
   config: NormalizedConfig,
   options: RewriteOptions,
   where: Where,
-  /**
-   * On to ask what is a page instead, which leaves out what only the
-   * rewrites have to: a path starting with a locale is a page, and so is
-   * `/theme` beside `/theme.css`, whose files have an extension.
-   */
-  pages = false
+  purpose: Purpose = 'rewrite'
 ): string => {
   // A stylesheet and the files it is rewritten to: the directory when it is
   // in one, otherwise its name whatever the extension, since `/theme.css`
   // is served beside `/theme.dark.css`.
-  const sheets = pages ? [] : config.stylesheets
+  const sheets = purpose === 'page' ? [] : config.stylesheets
   const inDirectory = sheets.filter((sheet) => sheet.href.indexOf('/', 1) !== -1)
   const atRoot = sheets.filter((sheet) => sheet.href.indexOf('/', 1) === -1)
 
@@ -235,7 +240,9 @@ const excluded = (
     stems: [...(options.excludeStems ?? [])],
     sheets: atRoot.map((sheet) => sheet.base.slice(1)),
   }
-  const routes: Partial<Names> = { names: [...(pages ? [] : config.locales), ...config.exclude] }
+  const routes: Partial<Names> = {
+    names: [...(purpose === 'rewrite' ? config.locales : []), ...config.exclude],
+  }
 
   let found: Names
   if (!config.tenant) {
@@ -328,7 +335,8 @@ export const tenantRewrites = (config: NormalizedConfig, options: RewriteOptions
   const own: Pick<Rewrite, 'has' | 'missing'> =
     single === undefined
       ? {
-          has: [{ type: 'host', value: '(?<tenant>.+)' }],
+          // A trailing dot names the same host: `acme.org.` is `acme.org`.
+          has: [{ type: 'host', value: '(?<tenant>.+?)\\.?' }],
           ...(preview.length > 0 ? { missing: preview } : {}),
         }
       : {}
@@ -521,18 +529,18 @@ const pageSources = (
 ): Array<Pick<Header, 'source' | 'has' | 'missing'>> => {
   const page = '(?:[^/]*/)*[^/.]*'
   if (!config.tenant) {
-    return [{ source: `/:path((?!${excluded(config, options, 'outside', true)})${page})` }]
+    return [{ source: `/:path((?!${excluded(config, options, 'outside', 'page')})${page})` }]
   }
   const preview = previewHost(config)
   const own = {
-    source: `/:path((?!${excluded(config, options, 'public', true)})${page})`,
+    source: `/:path((?!${excluded(config, options, 'public', 'page')})${page})`,
     ...(preview.length > 0 ? { missing: preview } : {}),
   }
   if (preview.length === 0) return [own]
   // Not as a page: a hostname has dots, so the extension cannot tell a
   // stylesheet from a tenant there, and the stylesheets have to be named.
   const outside = excluded(config, options, 'outside')
-  const inside = excluded(config, options, 'inside', true)
+  const inside = excluded(config, options, 'inside', 'page')
   return [own, { source: `/:path((?!${outside})[^/]+(?:/(?!${inside})${page})?)`, has: preview }]
 }
 
@@ -639,6 +647,11 @@ export const indicatorsRewrites = (
 export interface HardFlagRewrites {
   /** After the chain: quarantine, then one injection per flag. */
   beforeFiles: Rewrite[]
+  /**
+   * For a path the chain left alone that no file or static route served: a
+   * hard flag's name where the hard segment goes is pushed off its place.
+   */
+  afterFiles: Rewrite[]
   /** One strip per flag, for a path that has no version under it. */
   fallback: Rewrite[]
 }
@@ -674,7 +687,7 @@ export const hardFlagRewrites = (
   hardFlags: NormalizedHardFlag[],
   options: RewriteOptions = {}
 ): HardFlagRewrites => {
-  if (hardFlags.length === 0) return { beforeFiles: [], fallback: [] }
+  if (hardFlags.length === 0) return { beforeFiles: [], afterFiles: [], fallback: [] }
 
   // A name that is also a path left alone — a file in `public/`, an
   // excluded route — could not be quarantined without breaking that path.
@@ -728,25 +741,46 @@ export const hardFlagRewrites = (
         ]
       })
       .reverse()
-    return { beforeFiles: [quarantine, ...inject], fallback }
+    return { beforeFiles: [quarantine, ...inject], afterFiles: [], fallback }
   }
 
-  // A path the steps before left alone — a file in `public/`, a route beside
-  // the tree, and with a tenant one with no host — is never rewritten into
-  // the tree, but Next still matches it against the tree's routes:
-  // `/health/en/-/-/beta/login` is the beta login for a locale, or a
-  // tenant, called `health`. `read` refuses that, but Next renders a page
-  // alongside the layout that refuses it and sends what the page rendered,
-  // so the hard segment is pushed off its place in such a path as well.
-  const leftAlone = [
-    excluded(config, options, 'outside'),
-    ...(config.tenant ? [`${escapeRegExp(EMPTY_SEGMENT)}(?:/|$)`] : []),
-  ].join('|')
-  const between = Array.from({ length: config.segments.length - 1 }, (_, at) => `/:s${at}`).join('')
-  const stray: Rewrite = {
-    source: `/:first((?=${leftAlone})[^/]+)${between}/:hard(${alternation(hardFlags.map((flag) => flag.key))})/:path*`,
-    destination: `/${EMPTY_SEGMENT}/:first${between}/:hard/:path*`,
+  // A path the chain left alone — a file in `public/`, a route beside the
+  // tree; with a tenant, one with no host, or one beside `[locale]` such as
+  // `/.well-known` — is never rewritten into the tree, but Next still
+  // matches it against the tree's routes: `/health/en/-/-/beta/login` is
+  // the beta login for a locale, or a tenant, called `health`. `read`
+  // refuses that, but Next renders a page alongside the layout that refuses
+  // it and sends what the page rendered. So in such a path the hard segment
+  // gets an empty one pushed in front of it, where the quarantine pushes
+  // one, which no gated route matches and which moves nothing before it.
+  //
+  // In `afterFiles`, so a file or a static route under the same path wins;
+  // only a dynamic one there loses, which the plugin reports.
+  const names = alternation(hardFlags.map((flag) => flag.key))
+  const stray = (
+    prefix: { source: string; destination: string },
+    leftAlone: string,
+    depth: number
+  ): Rewrite => {
+    const between = Array.from({ length: depth - 1 }, (_, at) => `/:s${at}`).join('')
+    return {
+      source: `${prefix.source}/:first((?=${leftAlone})[^/]+)${between}/:hard(${names})/:path*`,
+      destination: `${prefix.destination}/:first${between}/${EMPTY_SEGMENT}/:hard/:path*`,
+    }
   }
+  const afterFiles = [
+    stray(
+      { source: '', destination: '' },
+      [
+        excluded(config, options, 'outside', 'stray'),
+        ...(config.tenant ? [`${escapeRegExp(EMPTY_SEGMENT)}(?:/|$)`] : []),
+      ].join('|'),
+      config.segments.length
+    ),
+    ...(config.tenant && config.segments.length > 1
+      ? [stray(tenantPath(config), excluded(config, options, 'inside', 'stray'), config.segments.length - 1)]
+      : []),
+  ]
 
   const inject = [...hardFlags].reverse().map(
     (flag): Rewrite => ({
@@ -766,7 +800,7 @@ export const hardFlagRewrites = (
     })
     .reverse()
 
-  return { beforeFiles: [quarantine, stray, ...inject], fallback }
+  return { beforeFiles: [quarantine, ...inject], afterFiles, fallback }
 }
 
 /**

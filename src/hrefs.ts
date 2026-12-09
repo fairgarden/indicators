@@ -154,6 +154,8 @@ export const mountHref = <T extends Href>(href: T, mount: string): T => {
     const end = pathEnd(href)
     // `/id` followed by a query is already mounted; `/idx` is not.
     if (href.slice(0, end) === mount) return href
+    // The root is the mount itself, as with `basePath`: `/id`, not `/id/`.
+    if (end === 1) return `${mount}${href.slice(1)}` as T
     return `${mount}${href}` as T
   }
 
@@ -161,5 +163,46 @@ export const mountHref = <T extends Href>(href: T, mount: string): T => {
     return { ...href, pathname: mountHref(href.pathname, mount) } as T
   }
 
+  return href
+}
+
+/** A path without a prefix it starts with — the prefix alone is the root — or as it is. */
+const unprefix = (href: string, prefix: string): string => {
+  if (!prefix || !href.startsWith(prefix)) return href
+  const rest = href.slice(prefix.length)
+  if (rest === '') return '/'
+  if (rest.startsWith('/')) return rest
+  if (rest.startsWith('?') || rest.startsWith('#')) return `/${rest}`
+  return href
+}
+
+/**
+ * The href a link on a page uses, as `Link` builds it: the locale, then the
+ * tenant where it is in the path, then the mount.
+ *
+ * An href taken from the current URL — `usePathname()`, say — has the mount
+ * and the tenant in it already, and a locale after them, so both are taken
+ * off first and put back after: `/acme.org/fr/list` stays itself instead
+ * of becoming `/acme.org/fr/acme.org/fr/list`.
+ */
+export const linkHref = <T extends Href>(
+  config: NormalizedConfig,
+  href: T,
+  options: { locale: string | undefined; tenantSegment?: unknown; mount?: string }
+): T => {
+  const mount = options.mount ?? ''
+  const tenant = config.tenant ? decodeTenant(options.tenantSegment) : undefined
+  const inner = (path: string): string => {
+    let bare = unprefix(path, mount)
+    if (tenant?.inPath) bare = unprefix(bare, `/${tenant.host}`)
+    return mountHref(
+      tenantPath(config, localizePath(config, bare, options.locale), options.tenantSegment),
+      mount
+    )
+  }
+  if (typeof href === 'string') return inner(href) as T
+  if (href && typeof href === 'object' && typeof href.pathname === 'string') {
+    return { ...href, pathname: inner(href.pathname) } as T
+  }
   return href
 }

@@ -30,6 +30,7 @@ export {
 export type { Href, Tenant } from './hrefs.ts'
 export {
   decodeTenant,
+  linkHref,
   localizeHref,
   localizePath,
   mountHref,

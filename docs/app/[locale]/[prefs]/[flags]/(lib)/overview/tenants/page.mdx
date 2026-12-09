@@ -153,6 +153,21 @@ tenant's domain the path after `/api` is just the path. To serve an API that
 is the same for every tenant, name `api` in `tenant.exclude`; it is then at
 `/api/…` on every host, with no tenant at all.
 
+`indicators.tenant.read(params)` is for the App Router: the `notFound()` it
+calls means nothing to a Pages Router API route, which would answer 500.
+There, decode the param and answer 404 yourself:
+
+```ts
+// pages/api/[tenant]/orders.ts
+import { decodeTenant } from '@fairgarden/indicators'
+
+export default function handler(req: NextApiRequest, res: NextApiResponse) {
+  const tenant = decodeTenant(req.query.tenant)
+  if (!tenant) return res.status(404).end()
+  // tenant.host is the hostname
+}
+```
+
 ## Metadata images
 
 An image Next names in a tag on the page, such as `opengraph-image`,
@@ -218,8 +233,15 @@ By default no tenant is prerendered. `generateStaticParams` returns nothing,
 and each tenant's pages render on their first request and are cached from
 then on. List the tenants worth building ahead of time in `tenant.prerender`.
 Only their pages on their own domains are prerendered; a preview renders on
-demand. A single tenant is always prerendered. With Cache Components on,
-Next refuses an empty `generateStaticParams`, so list at least one.
+demand. With Cache Components on, Next refuses an empty
+`generateStaticParams`, so list at least one.
+
+The list is part of the config, which the browser bundle carries for
+`Link`, so every tenant's visitors can read it. List only tenants anyone may
+know about.
+
+A single tenant is always prerendered, and nothing else is, since no host
+would serve another.
 
 ## The locale proxy
 
@@ -228,7 +250,8 @@ on every host with a single tenant, that is the tenant's root, so it works
 as it does for any site. On a preview of many tenants, `/` names no tenant,
 and a visitor sent to `/fr` would land on a tenant called `fr`. Keep the
 proxy off preview hosts with a `missing` condition in its matcher, which
-Next reads from the source like the rest of it:
+Next reads from the source like the rest of it. The plugin says so when the
+app builds if its `proxy.ts` has no such condition, or an out-of-date one:
 
 ```ts
 // proxy.ts

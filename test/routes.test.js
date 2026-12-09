@@ -252,10 +252,13 @@ const serve = (pathname, headers = {}) => {
 test('hard flag routes are ones Next accepts', () => {
   checkCustomRoutes(hard.beforeFiles, 'rewrite')
   checkCustomRoutes(hard.fallback, 'rewrite')
-  // the quarantine, the one for paths left alone, an injection per flag
-  assert.equal(hard.beforeFiles.length, 2 + 2)
+  // the quarantine and an injection per flag; then, for paths left alone,
+  // the push off its place
+  assert.equal(hard.beforeFiles.length, 1 + 2)
+  assert.equal(hard.afterFiles.length, 1)
+  checkCustomRoutes(hard.afterFiles, 'rewrite')
   assert.equal(hard.fallback.length, 2)
-  assert.deepEqual(hardFlagRewrites(config, []), { beforeFiles: [], fallback: [] })
+  assert.deepEqual(hardFlagRewrites(config, []), { beforeFiles: [], afterFiles: [], fallback: [] })
 })
 
 test('injects a hard segment after the flags when the cookie matches in full', () => {
@@ -741,29 +744,6 @@ test('serves public/, Next\'s own paths and routes beside the tenant without one
   assert.equal(resolve(tenantChain, '/statuses', own()), '/host~acme.org/en/-/-/statuses')
 })
 
-test('never lets a path left alone reach a tenant\'s pages, nor a hard segment', () => {
-  const flags = normalizeHardFlags({ beta: { values: ['secret'] } }, tenanted)
-  const chain = [...tenantChain, ...hardFlagRewrites(tenanted, flags, tenantOptions).beforeFiles]
-  for (const headers of [own(), preview(), {}]) {
-    const label = headers.host ?? 'no host'
-    // Left alone, so it matches app/[tenant]/… with a segment read refuses.
-    for (const path of ['/next.svg/en/-/-/login', '/downloads/fr/-/-/x']) {
-      assert.equal(resolve(chain, path, { ...headers, cookie: 'beta=secret' }), path, `${label} ${path}`)
-      assert.equal(decodeTenant(path.split('/')[1]), undefined, path)
-    }
-    // Next renders a page beside the layout that refuses it, so a hard
-    // segment in its place is pushed off it, and no gated route matches.
-    for (const path of ['/status/en/-/-/beta/login', '/next.svg/x/y/z/beta', '/sitemap.xml/a/b/c/beta/x']) {
-      assert.equal(resolve(chain, path, headers), `/-${path}`, `${label} ${path}`)
-    }
-  }
-  // the API's tenant and the hostless guard's empty one are left alone too
-  assert.equal(resolve(chain, '/api/x/y/beta/login', own()), '/-/api/host~acme.org/x/y/beta/login')
-  assert.equal(resolve(chain, '/x/y/z/beta/login'), '/-/-/x/y/z/beta/login')
-  // and a beta user is still let in
-  assert.equal(resolve(chain, '/login', own({ cookie: 'beta=secret' })), '/host~acme.org/en/-/-/beta/login')
-})
-
 test('serves routes beside the locale under the tenant, without a locale', () => {
   for (const path of ['/oidc/auth', '/.well-known/openid-configuration', '/feed', '/opengraph-image.png']) {
     assert.equal(resolve(tenantChain, path, own()), `/host~acme.org${path}`)
@@ -1005,15 +985,91 @@ test('serves a single tenant on every host, previews and all, with nothing in th
   assert.equal(appliesTo(headers, '/api/x', preview()), false)
 })
 
+
+/**
+ * What Next does after `beforeFiles`: a file or a static route at the
+ * path is served; otherwise each `afterFiles` rewrite is tried in turn,
+ * and the first that matches decides the path the dynamic routes see.
+ */
+const afterChain = (before, after, pathname, headers = {}, files = []) => {
+  const current = resolve(before, pathname, headers)
+  if (files.includes(current)) return current
+  for (const rewrite of after) {
+    const params = getPathMatch(rewrite.source, { strict: true, removeUnnamedParams: true })(current)
+    if (!params) continue
+    const hasParams = matchHas({ headers }, {}, rewrite.has, rewrite.missing)
+    if (!hasParams) continue
+    return prepareDestination({
+      appendParamsToQuery: true,
+      destination: rewrite.destination,
+      params: { ...params, ...hasParams },
+      query: {},
+    }).parsedDestination.pathname
+  }
+  return current
+}
+
+test('never lets a path left alone reach a tenant\'s pages, nor a hard segment', () => {
+  const flags = normalizeHardFlags({ beta: { values: ['secret'] }, canary: { values: ['c'] } }, tenanted)
+  const hard = hardFlagRewrites(tenanted, flags, tenantOptions)
+  const before = [...tenantChain, ...hard.beforeFiles]
+  const serve = (path, headers = {}, files = []) => afterChain(before, hard.afterFiles, path, headers, files)
+  for (const headers of [own(), preview(), {}]) {
+    const label = headers.host ?? 'no host'
+    // Left alone, so it matches app/[tenant]/… with a segment read refuses.
+    for (const path of ['/next.svg/en/-/-/login', '/downloads/fr/-/-/x']) {
+      assert.equal(serve(path, { ...headers, cookie: 'beta=secret' }), path, `${label} ${path}`)
+      assert.equal(decodeTenant(path.split('/')[1]), undefined, path)
+    }
+    // Next renders a page beside the layout that refuses it, so a hard
+    // segment in its place gets an empty one in front, and no gated route
+    // matches; nothing before it moves.
+    assert.equal(serve('/status/en/-/-/beta/login', headers), '/status/en/-/-/-/beta/login', label)
+    assert.equal(serve('/sitemap.xml/a/b/c/beta/x', headers), '/sitemap.xml/a/b/c/-/beta/x', label)
+    // with two flags, the earlier one stays where it is, off the gated place
+    assert.equal(serve('/status/a/b/beta/canary/login', headers), '/status/a/b/beta/-/canary/login', label)
+  }
+  // a file or a static route there is served before any of it
+  assert.equal(
+    serve('/downloads/v2/linux/beta/app.zip', own(), ['/downloads/v2/linux/beta/app.zip']),
+    '/downloads/v2/linux/beta/app.zip'
+  )
+  // after the tenant too: what is left alone beside [locale]
+  assert.equal(
+    serve('/.well-known/x/y/beta/login', own()),
+    '/host~acme.org/.well-known/x/y/-/beta/login'
+  )
+  assert.equal(
+    serve('/acme.org/feed/x/y/beta/login', preview()),
+    '/path~acme.org/feed/x/y/-/beta/login'
+  )
+  // the API's tenant and the hostless guard's empty one are left alone too
+  assert.equal(serve('/api/x/y/beta/login', own()), '/api/host~acme.org/x/y/-/beta/login')
+  assert.equal(serve('/x/y/z/beta/login'), '/-/x/y/z/-/beta/login')
+  // and a beta user is still let in, the chain's own path untouched
+  assert.equal(serve('/login', own({ cookie: 'beta=secret' })), '/host~acme.org/en/-/-/beta/login')
+  assert.equal(serve('/fr/login', own({ cookie: 'beta=secret; canary=c' })), '/host~acme.org/fr/-/-/beta/canary/login')
+})
+
 test('pushes a hard segment off its place in a path the chain left alone, tenant or not', () => {
-  const flags = normalizeHardFlags({ beta: { values: ['secret'] } }, config)
-  const chain = [...rewrites, ...hardFlagRewrites(config, flags, options).beforeFiles]
+  const flags = normalizeHardFlags({ beta: { values: ['secret'] }, canary: { values: ['c'] } }, config)
+  const hard = hardFlagRewrites(config, flags, options)
+  const serve = (path, headers = {}, files = []) =>
+    afterChain([...rewrites, ...hard.beforeFiles], hard.afterFiles, path, headers, files)
   // next.svg and oidc are left alone, so they would match app/[locale]/…/beta/…
-  assert.equal(resolve(chain, '/next.svg/-/-/beta/login'), '/-/next.svg/-/-/beta/login')
-  assert.equal(resolve(chain, '/oidc/a/b/beta'), '/-/oidc/a/b/beta')
+  assert.equal(serve('/next.svg/-/-/beta/login'), '/next.svg/-/-/-/beta/login')
+  assert.equal(serve('/oidc/a/b/beta'), '/oidc/a/b/-/beta')
+  assert.equal(serve('/oidc/a/beta/canary/login'), '/oidc/a/beta/-/canary/login')
+  // a static route or a file there wins, as it did before
+  assert.equal(serve('/api/v1/features/beta', {}, ['/api/v1/features/beta']), '/api/v1/features/beta')
   // a path the chain did localize is the quarantine's, as before
-  assert.equal(resolve(chain, '/fr/beta/login'), '/fr/-/-/-/beta/login')
-  assert.equal(resolve(chain, '/fr/login', { cookie: 'beta=secret' }), '/fr/-/-/beta/login')
+  assert.equal(serve('/fr/beta/login'), '/fr/-/-/-/beta/login')
+  assert.equal(serve('/fr/login', { cookie: 'beta=secret' }), '/fr/-/-/beta/login')
   // and what is left alone without one in that place stays as it is
-  assert.equal(resolve(chain, '/oidc/a/b/c/beta'), '/oidc/a/b/c/beta')
+  assert.equal(serve('/oidc/a/b/c/beta'), '/oidc/a/b/c/beta')
+})
+
+test('takes a host with a trailing dot for the same tenant', () => {
+  assert.equal(resolve(tenantChain, '/login', { host: 'acme.org.' }), '/host~acme.org/en/-/-/login')
+  assert.equal(resolve(tenantChain, '/api/x', { host: 'Acme.Org.:443' }), '/api/host~acme.org/x')
 })

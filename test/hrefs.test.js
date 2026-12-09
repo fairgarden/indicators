@@ -69,7 +69,10 @@ test('splits a locale off a public path', () => {
 test('mounts hrefs the way the monolith does', () => {
   assert.equal(mountHref('/a/b', ''), '/a/b')
   assert.equal(mountHref('/a/b', '/id'), '/id/a/b')
-  assert.equal(mountHref('/', '/id'), '/id/')
+  // the root is the mount itself, as under basePath
+  assert.equal(mountHref('/', '/id'), '/id')
+  assert.equal(mountHref('/?x=1', '/id'), '/id?x=1')
+  assert.equal(mountHref('/#top', '/id'), '/id#top')
   assert.equal(mountHref('https://example.com/a', '/id'), 'https://example.com/a')
   assert.equal(mountHref('//example.com/a', '/id'), '//example.com/a')
   assert.equal(mountHref('#section', '/id'), '#section')
@@ -122,7 +125,9 @@ test('decodes a tenant segment to its hostname, and whether it came from the pat
 
 test('carries the tenant only where it came from the path', () => {
   assert.equal(tenantPath(tenanted, '/login', 'path~acme.org'), '/acme.org/login')
-  assert.equal(tenantPath(tenanted, '/', 'path~acme.org'), '/acme.org/')
+  // not /acme.org/, which Next would redirect away from on every navigation
+  assert.equal(tenantPath(tenanted, '/', 'path~acme.org'), '/acme.org')
+  assert.equal(tenantPath(tenanted, '/?page=2', 'path~acme.org'), '/acme.org?page=2')
   assert.equal(tenantPath(tenanted, '/fr/login?x=1', 'path~acme.org'), '/acme.org/fr/login?x=1')
   assert.equal(tenantPath(tenanted, '/login', 'host~acme.org'), '/login')
   // an API's public path has the tenant first too, on a preview
@@ -153,4 +158,22 @@ test('takes a tenant in front of the path off before the locale, given the page\
   assert.deepEqual(splitLocale(tenanted, '/fr/login', 'host~acme.org'), { locale: 'fr', pathname: '/login' })
   // without it, the tenant is the path's first segment
   assert.deepEqual(splitLocale(tenanted, '/acme.org/fr/login'), { locale: undefined, pathname: '/acme.org/fr/login' })
+})
+
+import { linkHref } from '../dist/hrefs.js'
+
+test('builds a link from the current URL without doubling the mount, the tenant or the locale', () => {
+  const on = (locale, tenantSegment, mount) => ({ locale, tenantSegment, mount })
+  // what usePathname gives on a French page of a preview, mounted or not
+  assert.equal(linkHref(tenanted, '/acme.org/fr/list?page=2', on('fr', 'path~acme.org')), '/acme.org/fr/list?page=2')
+  assert.equal(linkHref(tenanted, '/id/acme.org/fr/list', on('fr', 'path~acme.org', '/id')), '/id/acme.org/fr/list')
+  assert.equal(linkHref(tenanted, '/fr/list', on('fr', 'host~acme.org', '/id')), '/id/fr/list')
+  assert.equal(linkHref(config, '/id/fr/list', on('fr', undefined, '/id')), '/id/fr/list')
+  // and an app-relative one as before
+  assert.equal(linkHref(tenanted, '/list', on('fr', 'path~acme.org', '/id')), '/id/acme.org/fr/list')
+  assert.equal(linkHref(tenanted, '/', on('en', 'path~acme.org')), '/acme.org')
+  assert.equal(linkHref(tenanted, '/', on('fr', 'path~acme.org')), '/acme.org/fr')
+  // a lookalike of the tenant or the mount is a path of its own
+  assert.equal(linkHref(tenanted, '/acme.organic', on('fr', 'path~acme.org')), '/acme.org/fr/acme.organic')
+  assert.equal(linkHref(config, '/identity', on('fr', undefined, '/id')), '/id/fr/identity')
 })

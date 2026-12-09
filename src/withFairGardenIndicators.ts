@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import type { NextConfig } from 'next'
 import {
@@ -8,6 +8,7 @@ import {
   type HardFlags,
   type IndicatorsConfig,
   type NormalizedConfig,
+  type NormalizedHardFlag,
 } from './config.ts'
 import type { Indicators } from './indicators.ts'
 import {
@@ -125,47 +126,165 @@ const reportMissingStylesheets = (root: string, config: NormalizedConfig): void 
 /** Metadata files Next names in a tag on the page, numbered or not: `icon1.png`. */
 const IMAGE_METADATA = /^(?:icon|apple-icon|opengraph-image|twitter-image)\d*$/
 
-/** Segments whose value the rewrites write, which no public URL names. */
-const REWRITTEN_SEGMENTS = new Set(['[tenant]', '[prefs]', '[flags]'])
-
-const METADATA_REPORTED_ENV = '__FG_INDICATORS_METADATA_REPORTED'
-
 /**
- * Say so when an image metadata file sits under a segment the rewrites
- * fill in. Next writes its URL into the page from the route's params, which
- * is the internal path — `/host~acme.org/opengraph-image` — and no public
- * URL reaches that, so the tag points nowhere. Once per app, like the
- * stylesheets' report.
+ * Write a report to stderr once per app. Next reads the config in the main
+ * process and again in a build worker, which inherits the environment, so a
+ * marker there keeps it to one.
  */
-const reportSegmentMetadata = (root: string): void => {
-  const appDir = [path.join(root, 'app'), path.join(root, 'src', 'app')].find(
+const reportOnce = (marker: string, root: string, text: string): void => {
+  const seen = (process.env[marker] ?? '').split(path.delimiter)
+  if (seen.includes(root)) return
+  process.env[marker] = [...seen.filter(Boolean), root].join(path.delimiter)
+  process.stderr.write(text)
+}
+
+const appDirOf = (root: string): string | undefined =>
+  [path.join(root, 'app'), path.join(root, 'src', 'app')].find(
     (candidate) => entriesOf(candidate).length > 0
   )
-  if (!appDir) return
+
+/** A route group or a parallel slot, which adds nothing to the path. */
+const transparent = (name: string): boolean => name.startsWith('(') || name.startsWith('@')
+
+/**
+ * Say so when an image metadata file sits inside the tree where its URL is
+ * not a public one. Next writes the URL into the page from the route's
+ * params, which is the internal path — `/host~acme.org/opengraph-image.png`,
+ * or `/en/opengraph-image.png` with segments after the locale, where the
+ * rewrites put `/en/-/-/` — and no public URL reaches that, so the tag
+ * points nowhere. Only a tree that is the locale alone gives such a file a
+ * public URL. The tree is followed by the config's segments, in order.
+ */
+const reportSegmentMetadata = (root: string, config: NormalizedConfig): void => {
+  const appDir = appDirOf(root)
+  const { segments } = config
+  if (!appDir || segments.length === 0) return
+  if (segments.length === 1 && segments[0] === 'locale') return
   const found: string[] = []
-  const walk = (dir: string, under: boolean): void => {
+  const walk = (dir: string, next: number): void => {
     for (const entry of entriesOf(dir)) {
       if (entry.name.startsWith('_') || entry.name === 'node_modules') continue
       const full = path.join(dir, entry.name)
       if (entry.directory) {
-        walk(full, under || REWRITTEN_SEGMENTS.has(entry.name))
-      } else if (under && IMAGE_METADATA.test(stem(entry.name))) {
+        if (transparent(entry.name)) walk(full, next)
+        else if (next < segments.length && entry.name === `[${segments[next]}]`) walk(full, next + 1)
+        // Beside the tree a file is served at its own path.
+        else if (next > 0) walk(full, next)
+      } else if (next > 0 && IMAGE_METADATA.test(stem(entry.name))) {
         found.push(path.relative(root, full))
       }
     }
   }
-  walk(appDir, false)
+  walk(appDir, 0)
   if (found.length === 0) return
-  const seen = (process.env[METADATA_REPORTED_ENV] ?? '').split(path.delimiter)
-  if (seen.includes(root)) return
-  process.env[METADATA_REPORTED_ENV] = [...seen.filter(Boolean), root].join(path.delimiter)
-  process.stderr.write(
-    `These metadata images sit under a segment the rewrites fill in, so the URL Next writes into the page is not served:\n${found
+  reportOnce(
+    '__FG_INDICATORS_METADATA_REPORTED',
+    root,
+    `These metadata images sit inside the tree, so the URL Next writes into the page is not served:\n${found
       .sort()
       .map((file) => `  - ${file}`)
       .join('\n')}\n` +
       'Put one every page shares at the top of app/. For one per tenant, serve it from a route ' +
       'handler beside the segments and name it in generateMetadata; see Tenants in the docs.\n'
+  )
+}
+
+/** The path segments of every route file under a directory, groups and slots left out. */
+const routeFiles = (
+  dir: string,
+  isRoute: (name: string) => boolean,
+  prefix: string[] = []
+): Array<{ file: string; segments: string[] }> =>
+  entriesOf(dir).flatMap((entry) => {
+    if (entry.name.startsWith('_') || entry.name === 'node_modules') return []
+    const full = path.join(dir, entry.name)
+    if (entry.directory) {
+      return routeFiles(full, isRoute, transparent(entry.name) ? prefix : [...prefix, entry.name])
+    }
+    if (!isRoute(entry.name)) return []
+    const name = stem(entry.name)
+    // In `pages/` the file is a segment of its own, unless it is `index`.
+    const own = name === 'page' || name === 'route' || name === 'index' ? [] : [name]
+    return [{ file: full, segments: [...prefix, ...own] }]
+  })
+
+const SOURCE = /\.(?:[cm]?[jt]sx?|mdx)$/
+
+/**
+ * Say so when a route beside the tree loses a path to the hard flags. In a
+ * path the chain left alone, a hard flag's name where the hard segment goes
+ * is pushed off its place, before dynamic routes are matched. A file or a
+ * static route there is served first, but a dynamic route under such a
+ * path — every API route of an app with a tenant, `app/api/[tenant]/…` —
+ * cannot answer one with that name in that place.
+ */
+const reportStrayRoutes = (
+  root: string,
+  config: NormalizedConfig,
+  hardFlags: NormalizedHardFlag[]
+): void => {
+  if (hardFlags.length === 0 || config.segments.length === 0) return
+  const names = new Set(hardFlags.map((flag) => flag.key))
+  const at = config.segments.length
+  const dynamic = (segment: string) => segment.startsWith('[')
+  const catchAll = (segment: string) => segment.startsWith('[...') || segment.startsWith('[[...')
+  const first = `[${config.segments[0]}]`
+  const second = config.segments[1] === undefined ? undefined : `[${config.segments[1]}]`
+  const appDir = appDirOf(root)
+  const routes = [
+    ...(appDir ? routeFiles(appDir, (name) => /^(?:page|route)\./.test(name)) : []),
+    ...routeFiles(path.join(root, 'pages'), (name) => SOURCE.test(name)),
+    ...routeFiles(path.join(root, 'src', 'pages'), (name) => SOURCE.test(name)),
+  ]
+  const losing = routes.filter(({ segments }) => {
+    // The tree itself, which the chain writes into.
+    if (segments[0] === first && (config.tenant === undefined || segments[1] === second)) return false
+    if (!segments.some(dynamic)) return false
+    const reach = segments.findIndex(catchAll)
+    if (reach !== -1 && reach <= at) return true
+    const there = segments[at]
+    return there !== undefined && (dynamic(there) || names.has(there))
+  })
+  if (losing.length === 0) return
+  reportOnce(
+    '__FG_INDICATORS_STRAY_REPORTED',
+    root,
+    `These routes sit beside the tree, and cannot answer a path whose segment ${at + 1} names a hard flag (${[
+      ...names,
+    ].join(', ')}), which is pushed off that place first:\n${losing
+      .map(({ file }) => `  - ${path.relative(root, file)}`)
+      .sort()
+      .join('\n')}\n`
+  )
+}
+
+/**
+ * Say so when the locale proxy would act on a preview's root. There `/`
+ * names no tenant, and a visitor sent to `/fr` lands on a tenant called
+ * `fr`. Its matcher keeps it off preview hosts with a `missing` condition
+ * holding `previewPattern` as it is, written out, since Next reads a
+ * matcher from the source; this checks it is there and up to date.
+ */
+const reportProxyMatcher = (root: string, config: NormalizedConfig): void => {
+  const pattern = config.tenant?.previewPattern
+  if (!pattern || config.tenant?.single !== undefined) return
+  const file = ['', 'src']
+    .flatMap((dir) =>
+      ['proxy', 'middleware'].flatMap((name) =>
+        ['.ts', '.tsx', '.js', '.jsx', '.mjs'].map((ext) => path.join(root, dir, `${name}${ext}`))
+      )
+    )
+    .find((candidate) => existsSync(candidate))
+  if (!file) return
+  const source = readFileSync(file, 'utf8')
+  if (!source.includes('@fairgarden/indicators/proxy')) return
+  // In a string literal each backslash is written twice; in String.raw once.
+  if (source.includes(pattern.replaceAll('\\', '\\\\')) || source.includes(pattern)) return
+  reportOnce(
+    '__FG_INDICATORS_PROXY_REPORTED',
+    root,
+    `${path.relative(root, file)} negotiates the locale at the root of preview hosts too, where it names no tenant. ` +
+      `Give its matcher { source: '/', missing: [{ type: 'host', value: ${JSON.stringify(pattern)} }] }.\n`
   )
 }
 
@@ -244,7 +363,8 @@ const routesIn = (dir: string, underSegment: boolean): Required<Exclusions> => {
 
     const base = stem(entry.name)
     if (CONVENTION_FILES.has(base)) continue
-    if (METADATA_STEMS.includes(base)) excludeStems.push(base)
+    // A numbered image is served at its own name: `icon1.png`.
+    if (METADATA_STEMS.includes(base) || IMAGE_METADATA.test(base)) excludeStems.push(base)
   }
   return { exclude, excludeStems }
 }
@@ -360,7 +480,9 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
   const hard = hardFlagRewrites(indicators.config, hardFlags, detected)
   if (options.detectExclusions !== false) {
     reportMissingStylesheets(root, indicators.config)
-    reportSegmentMetadata(root)
+    reportSegmentMetadata(root, indicators.config)
+    reportStrayRoutes(root, indicators.config, hardFlags)
+    reportProxyMatcher(root, indicators.config)
   }
   const clientHints = options.clientHints ?? true
 
@@ -391,6 +513,9 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
           ...indicatorsRewrites(indicators.config, detected),
           ...hard.beforeFiles,
         ],
+        // Ahead of the app's own: it only ever moves a hard flag's name off
+        // its place, in a path nothing has served yet.
+        afterFiles: [...hard.afterFiles, ...own.afterFiles],
         fallback: [...own.fallback, ...hard.fallback],
       }
     },

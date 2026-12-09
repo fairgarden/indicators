@@ -24,6 +24,7 @@ mountHref(href, mount): Href
 decodeTenant(segment): { host: string; inPath: boolean } | undefined
 tenantPath(config, pathname, segment): string
 tenantHref(config, href, segment): Href
+linkHref(config, href, { locale, tenantSegment?, mount? }): Href
 isHostname(value): boolean
 ```
 
@@ -33,6 +34,9 @@ rooted at `/`, never twice, and `/identity` is not under `/id`.
 `decodeTenant` reads a [tenant](/overview/tenants) segment, and refuses one
 the rewrites did not write. `tenantPath` and `tenantHref` put the tenant in
 front of a path when the page's segment says it came from the path.
+`linkHref` is what `Link` does to an href: it takes off a mount and a tenant
+the href already has, as one from `usePathname()` does, localizes it, and
+puts them back.
 
 ## Routes
 

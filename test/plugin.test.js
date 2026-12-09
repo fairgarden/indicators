@@ -145,7 +145,10 @@ test('adds hard flag rewrites after the chain, and their strips to fallback', as
     { root: fixture(), hardFlags: { beta: { values: ['secret'] } } }
   )
   const rewrites = await config.rewrites()
-  assert.equal(rewrites.beforeFiles.length, 6 + 3)
+  assert.equal(rewrites.beforeFiles.length, 6 + 2)
+  // the push off its place for paths the chain left alone, ahead of the app's own
+  assert.equal(rewrites.afterFiles.length, 1)
+  assert.match(rewrites.afterFiles[0].source, /:hard\(beta\)/)
   assert.match(rewrites.beforeFiles.at(-2).source, /:hard\(beta\)/)
   assert.deepEqual(rewrites.beforeFiles.at(-1).has, [{ type: 'cookie', key: 'beta', value: '(?:secret)' }])
   assert.deepEqual(rewrites.fallback[0], { source: '/x', destination: '/y' })
@@ -305,7 +308,7 @@ test('serves public/ without a tenant and the app\'s routes under one', async ()
   const fromHost = beforeFiles[4]
   assert.deepEqual(fromPath.has, [{ type: 'host', value: site.config.tenant.previewPattern }])
   assert.deepEqual(fromHost.missing, fromPath.has)
-  assert.deepEqual(fromHost.has, [{ type: 'host', value: '(?<tenant>.+)' }])
+  assert.deepEqual(fromHost.has, [{ type: 'host', value: '(?<tenant>.+?)\\.?' }])
   assert.match(fromHost.source, /logo\\\.svg\(\?:\/\|\$\)/)
   assert.match(fromHost.source, /health\(\?:\/\|\$\)/)
   assert.doesNotMatch(fromHost.source, /feed/)
@@ -317,37 +320,116 @@ test('serves public/ without a tenant and the app\'s routes under one', async ()
   assert.equal((await config.redirects()).length, 4)
 })
 
-test('reports image metadata under a segment the rewrites fill in, whose tag would point nowhere', () => {
+/** What the plugin writes to stderr while it runs. */
+const reported = (run) => {
   const written = []
   const original = process.stderr.write
   process.stderr.write = (chunk) => (written.push(String(chunk)), true)
   try {
-    const site = createIndicators({ tenant: true, locales: ['en'], defaultLocale: 'en' })
-    const root = tenantFixture()
-    const touch = (file) => {
-      mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
-      writeFileSync(path.join(root, file), '')
-    }
-    touch('app/[tenant]/[locale]/[prefs]/[flags]/blog/opengraph-image.tsx')
-    touch('app/[tenant]/icon1.png')
-    touch('app/[tenant]/opengraph-image.tsx')
-    withFairGardenIndicators({}, site, { root })
-    const report = written.join('')
-    assert.match(report, /app\/\[tenant\]\/\[locale\]\/\[prefs\]\/\[flags\]\/blog\/opengraph-image\.tsx/)
-    assert.match(report, /app\/\[tenant\]\/icon1\.png/)
-    // a sitemap carries no tag, and one at the top of app/ is served as it is
-    assert.doesNotMatch(report, /robots|sitemap/)
-    // once per app, however often Next loads the config
-    withFairGardenIndicators({}, site, { root })
-    assert.equal(written.length, 1)
-
-    // under the locale alone the URL is a public one
-    const localized = mkdtempSync(path.join(tmpdir(), 'indicators-'))
-    mkdirSync(path.join(localized, 'app', '[locale]'), { recursive: true })
-    writeFileSync(path.join(localized, 'app', '[locale]', 'opengraph-image.png'), '')
-    withFairGardenIndicators({}, createIndicators({ locales: ['en'], defaultLocale: 'en', segments: ['locale'] }), { root: localized })
-    assert.equal(written.length, 1)
+    run()
   } finally {
     process.stderr.write = original
   }
+  return written.join('')
+}
+
+const app = (files, contents = {}) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'indicators-'))
+  for (const file of files) {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), contents[file] ?? '')
+  }
+  return root
+}
+
+test('reports image metadata inside the tree, whose tag would point nowhere', () => {
+  const site = createIndicators({ tenant: true, locales: ['en'], defaultLocale: 'en' })
+  const root = app([
+    'app/[tenant]/[locale]/[prefs]/[flags]/blog/opengraph-image.tsx',
+    'app/[tenant]/icon1.png',
+    'app/[tenant]/opengraph-image.tsx',
+    'app/[tenant]/sitemap.ts',
+    'app/icon.png',
+    'app/health/opengraph-image.png',
+  ])
+  const report = reported(() => withFairGardenIndicators({}, site, { root }))
+  assert.match(report, /app\/\[tenant\]\/\[locale\]\/\[prefs\]\/\[flags\]\/blog\/opengraph-image\.tsx/)
+  assert.match(report, /app\/\[tenant\]\/icon1\.png/)
+  assert.match(report, /app\/\[tenant\]\/opengraph-image\.tsx/)
+  // a sitemap carries no tag, and beside the tree a file is served at its path
+  assert.doesNotMatch(report, /sitemap|app\/icon\.png|health/)
+  // once per app, however often Next loads the config
+  assert.equal(reported(() => withFairGardenIndicators({}, site, { root })), '')
+})
+
+test('follows the config\'s own segments to find the tree', () => {
+  const localized = createIndicators({ locales: ['en'], defaultLocale: 'en' })
+  // straight under the locale, the rewrites put /en/-/-/ in front of it
+  assert.match(
+    reported(() => withFairGardenIndicators({}, localized, { root: app(['app/[locale]/opengraph-image.png']) })),
+    /app\/\[locale\]\/opengraph-image\.png/
+  )
+  // a [tenant] directory means nothing to an app without one
+  assert.equal(
+    reported(() => withFairGardenIndicators({}, localized, { root: app(['app/[tenant]/icon.png']) })),
+    ''
+  )
+  // under the locale alone the URL is a public one
+  const only = createIndicators({ locales: ['en'], defaultLocale: 'en', segments: ['locale'] })
+  assert.equal(
+    reported(() => withFairGardenIndicators({}, only, { root: app(['app/[locale]/opengraph-image.png']) })),
+    ''
+  )
+  // and a route group is no segment
+  assert.match(
+    reported(() =>
+      withFairGardenIndicators({}, localized, { root: app(['app/(site)/[locale]/[prefs]/x/icon.png']) })
+    ),
+    /\(site\)/
+  )
+})
+
+test('excludes numbered metadata images at the top of app/', () => {
+  const found = detectExclusions(app(['app/icon1.png', 'app/apple-icon2.png', 'app/opengraph-image.png']))
+  assert.deepEqual(found.excludeStems.sort(), ['apple-icon2', 'icon1', 'opengraph-image'])
+})
+
+test('reports the routes beside the tree that lose a path to a hard flag', () => {
+  const site = createIndicators({ tenant: true, locales: ['en'], defaultLocale: 'en' })
+  const root = app([
+    'app/[tenant]/[locale]/[prefs]/[flags]/beta/login/page.tsx',
+    'app/api/[tenant]/[...path]/route.ts',
+    'app/api/[tenant]/orders/route.ts',
+    'app/[tenant]/feed/[a]/[b]/[c]/route.ts',
+    'app/health/route.ts',
+    'app/docs/a/b/c/beta/page.tsx',
+    'pages/api/[tenant]/x/y/[z].ts',
+  ])
+  const report = reported(() =>
+    withFairGardenIndicators({}, site, { root, hardFlags: { beta: { values: ['s'] } } })
+  )
+  assert.match(report, /segment 5 names a hard flag \(beta\)/)
+  assert.match(report, /app\/api\/\[tenant\]\/\[\.\.\.path\]\/route\.ts/)
+  assert.match(report, /app\/\[tenant\]\/feed\/\[a\]\/\[b\]\/\[c\]\/route\.ts/)
+  assert.match(report, /pages\/api\/\[tenant\]\/x\/y\/\[z\]\.ts/)
+  // too short to reach the place, static, or the tree itself
+  assert.doesNotMatch(report, /orders|health|docs|login/)
+  // nothing without hard flags
+  assert.equal(reported(() => withFairGardenIndicators({}, site, { root: app(['app/api/[tenant]/[...p]/route.ts']) })), '')
+})
+
+test('reports a locale proxy whose matcher would act on a preview\'s root', () => {
+  const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
+  const proxy = (matcher) =>
+    `import { createLocaleProxy } from '@fairgarden/indicators/proxy'\nexport const proxy = createLocaleProxy(indicators)\nexport const config = { matcher: ${matcher} }\n`
+  const stale = app(['proxy.ts'], { 'proxy.ts': proxy("['/']") })
+  assert.match(reported(() => withFairGardenIndicators({}, site, { root: stale })), /proxy\.ts negotiates the locale/)
+  const value = site.config.tenant.previewPattern.replaceAll('\\', '\\\\')
+  const kept = app(['proxy.ts'], {
+    'proxy.ts': proxy(`[{ source: '/', missing: [{ type: 'host', value: '${value}' }] }]`),
+  })
+  assert.equal(reported(() => withFairGardenIndicators({}, site, { root: kept })), '')
+  // a single tenant has no previews of that kind
+  const single = createIndicators({ tenant: 'acme.org', locales: ['en', 'fr'], defaultLocale: 'en' })
+  assert.equal(reported(() => withFairGardenIndicators({}, single, { root: app(['proxy.ts'], { 'proxy.ts': proxy("['/']") }) })), '')
 })

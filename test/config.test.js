@@ -288,8 +288,9 @@ test('serves one tenant, given its hostname, and always prerenders it', () => {
   assert.equal(short.tenant.single, 'acme.org')
   assert.deepEqual(short.tenant.prerender, ['acme.org'])
   assert.deepEqual(short.segments, ['tenant', 'locale', 'prefs', 'flags'])
-  const long = normalizeConfig({ ...base, tenant: { single: 'acme.org', prerender: ['shop.org', 'acme.org'] } })
-  assert.deepEqual(long.tenant.prerender, ['acme.org', 'shop.org'])
+  // and no other, which no host would serve
+  const long = normalizeConfig({ ...base, tenant: { single: 'acme.org', prerender: ['shop.org', 'b.org'] } })
+  assert.deepEqual(long.tenant.prerender, ['acme.org'])
 })
 
 test('serves the tenant FG_TENANT names, without a change to the config', () => {

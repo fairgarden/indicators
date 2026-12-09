@@ -94,6 +94,12 @@ beside an `app/health/` route, is never rewritten, yet Next matches it
 against `app/[locale]/[prefs]/[flags]/beta/login` with `health` for the
 locale. `read` refuses that locale, but Next renders a page alongside the
 layout that refuses it and sends what the page rendered, so refusing is not
-enough. Such a path, whose first segment is one the rewrites leave alone,
-has a hard flag's name in the hard segment's place pushed off it too, and
-no gated route matches.
+enough. In such a path, an empty segment is pushed in front of a hard flag's
+name in the hard segment's place, as the quarantine does, and no gated route
+matches.
+
+That rewrite is in `afterFiles`, so a file in `public/` or a static route
+at the same path is served first, as it was. A dynamic route under such a
+path, such as `app/api/[...path]`, is matched after it, and so cannot answer
+a path with a hard flag's name in that place. The plugin lists those routes
+when the app builds.
