@@ -311,7 +311,7 @@ export const TENANT_EXCLUDED = ['_next'] as const
  * deployments, and the production deployment's own address, are all
  * `*.vercel.app`.
  */
-export const PREVIEW_HOSTS = ['localhost', '*.localhost', '127.0.0.1', '*.vercel.app'] as const
+export const PREVIEW_HOSTS = ['localhost', '*.localhost', '127.0.0.1', '[::1]', '*.vercel.app'] as const
 
 /**
  * What a tenant segment starts with. `host~` where the public URL leaves the
@@ -344,7 +344,7 @@ const tenantFromEnvironment = (): string | undefined => {
 
 const LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 const HOSTNAME = new RegExp(`^(?=.{1,253}$)${LABEL}(?:\\.${LABEL})*$`)
-const HOST_PATTERN = new RegExp(`^(?:\\*|${LABEL})(?:\\.(?:\\*|${LABEL}))*$`)
+const HOST_PATTERN = new RegExp(`^(?:\\*|${LABEL})(?:\\.(?:\\*|${LABEL}))*$|^\\[[0-9a-f:.]+\\]$`)
 
 /**
  * Whether a value is a hostname as Next hands it to a `has` condition:
@@ -356,10 +356,14 @@ export const isHostname = (value: unknown): value is string =>
 
 /** A preview host as a regular expression: a `*` is one label, anything else literal. */
 const hostPattern = (host: string): string =>
-  host
-    .split('.')
-    .map((label) => (label === '*' ? '[a-z0-9-]+' : escapeRegExp(label)))
-    .join('\\.')
+  // Next cuts the host at its first colon before a condition sees it, so of
+  // an IPv6 literal such as `[::1]:3000` all it has is `[`.
+  host.startsWith('[')
+    ? '\\['
+    : host
+        .split('.')
+        .map((label) => (label === '*' ? '[a-z0-9-]+' : escapeRegExp(label)))
+        .join('\\.')
 
 /** How long a locale or preference cookie lives, in seconds. */
 export const ONE_YEAR = 60 * 60 * 24 * 365
@@ -632,7 +636,8 @@ const normalizeTenant = (tenant: IndicatorsConfig['tenant']): NormalizedTenant |
     single,
     previewHosts,
     previewPattern:
-      previewHosts.length === 0 ? '' : `(?:${previewHosts.map(hostPattern).join('|')})`,
+      // A trailing dot names the same host, as on a tenant's own domain.
+      previewHosts.length === 0 ? '' : `(?:(?:${previewHosts.map(hostPattern).join('|')})\\.?)`,
     // The one tenant is always built ahead, and no other: no host serves one.
     prerender: single === undefined ? [...new Set(prerender)] : [single],
     exclude: [...new Set(exclude)],

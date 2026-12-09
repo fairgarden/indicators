@@ -103,3 +103,11 @@ at the same path is served first, as it was. A dynamic route under such a
 path, such as `app/api/[...path]`, is matched after it, and so cannot answer
 a path with a hard flag's name in that place. The plugin lists those routes
 when the app builds.
+
+The app's own `afterFiles` rewrites come after it too, from the first one
+that stays inside the app, and so do its `fallback` ones; they receive such a
+path as it was left, with the empty segment in it. An external rewrite
+before the first internal one runs first and sees the path as it was, since
+it sends the request away, where nothing gated renders: put a proxy to
+another origin there. The plugin lists the rewrites that can receive a
+pushed path.

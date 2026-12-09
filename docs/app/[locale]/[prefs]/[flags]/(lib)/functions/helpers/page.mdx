@@ -81,5 +81,5 @@ for feeding them to Next's `checkCustomRoutes` in a test.
 `ALWAYS_EXCLUDED` is `['_next', 'api', '.well-known']`, and
 `EMPTY_SEGMENT` is `'-'`. For [tenants](/overview/tenants):
 `TENANT_EXCLUDED` is `['_next']`, `PREVIEW_HOSTS` is `['localhost',
-'*.localhost', '127.0.0.1', '*.vercel.app']`, `TENANT_MARKERS` is
+'*.localhost', '127.0.0.1', '[::1]', '*.vercel.app']`, `TENANT_MARKERS` is
 `{ host: 'host~', path: 'path~' }`, and `TENANT_ENV` is `'FG_TENANT'`.

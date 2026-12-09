@@ -690,7 +690,9 @@ test('takes the tenant from the path on a preview host, and marks it', () => {
 test('groups the preview hosts, so a condition matches them whole', () => {
   const isPreview = (host) =>
     Boolean(matchHas({ headers: { host } }, {}, [{ type: 'host', value: tenanted.tenant.previewPattern }]))
-  for (const host of ['localhost', 'members.localhost', '127.0.0.1', 'x.vercel.app']) {
+  // as Next hands a host to a condition: lowercased, cut at its first colon,
+  // so [::1]:3000 is [
+  for (const host of ['localhost', 'members.localhost', '127.0.0.1', 'x.vercel.app', 'x.vercel.app.', 'localhost.', '[::1]:3000']) {
     assert.ok(isPreview(host), host)
   }
   for (const host of ['localhostel.com', 'a.b.vercel.app', 'shop.localhost.example.com', 'vercel.app', 'evil.org']) {
@@ -1072,4 +1074,15 @@ test('pushes a hard segment off its place in a path the chain left alone, tenant
 test('takes a host with a trailing dot for the same tenant', () => {
   assert.equal(resolve(tenantChain, '/login', { host: 'acme.org.' }), '/host~acme.org/en/-/-/login')
   assert.equal(resolve(tenantChain, '/api/x', { host: 'Acme.Org.:443' }), '/api/host~acme.org/x')
+})
+
+test('takes the tenant from the path on a preview host however Next was handed it', () => {
+  assert.equal(resolve(tenantChain, '/acme.org/login', { host: 'my-app.vercel.app.' }), '/path~acme.org/en/-/-/login')
+  assert.equal(resolve(tenantChain, '/acme.org/login', { host: '[::1]:3000' }), '/path~acme.org/en/-/-/login')
+})
+
+test('leaves /api alone on a preview, with nothing put in the query', () => {
+  // resolve checks that no param leaks into the query
+  assert.equal(resolve(tenantChain, '/api', preview()), '/api')
+  assert.equal(resolve(tenantChain, '/api/x', preview()), '/api/-/x')
 })

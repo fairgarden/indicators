@@ -83,6 +83,11 @@ export type LinkProps<C extends IndicatorsConfig> = Omit<NextLinkProps, 'locale'
   remember?: boolean
 }
 
+/** What `useIndicators` gives: `Resolved`, with a tenant that may be missing. */
+export type ClientResolved<C extends IndicatorsConfig> = Omit<Resolved<C>, 'tenant'> & {
+  tenant: CurrentTenant<C> | undefined
+}
+
 export interface Navigation<C extends IndicatorsConfig> {
   /**
    * A `next/link` whose hrefs carry the locale, the tenant on a preview
@@ -100,8 +105,12 @@ export interface Navigation<C extends IndicatorsConfig> {
    * user there next time.
    */
   useSetLocale: () => (locale: Locale<C>) => void
-  /** The tenant, locale, preferences and flags the page was rendered for. */
-  useIndicators: () => Resolved<C>
+  /**
+   * The tenant, locale, preferences and flags the page was rendered for.
+   * Outside the tenant tree — a preview's root, a global not-found page —
+   * there is no tenant, and `tenant` is undefined.
+   */
+  useIndicators: () => ClientResolved<C>
   /**
    * A function building the href `Link` would, for `router.push` and
    * anywhere else a path ends up as a string.
@@ -194,12 +203,14 @@ export const createNavigation = <C extends IndicatorsConfig>(
     return (indicators.isLocale(locale) ? locale : indicators.defaultLocale) as CurrentLocale<C>
   }
 
-  const useIndicators = (): Resolved<C> => {
+  const useIndicators = (): ClientResolved<C> => {
     const params = useParams<Record<string, string | string[]>>()
     return useMemo(() => {
       const locale = params?.locale
       return {
-        tenant: (config.tenant ? decodeTenant(params?.tenant)?.host : undefined) as CurrentTenant<C>,
+        tenant: (config.tenant ? decodeTenant(params?.tenant)?.host : undefined) as
+          | CurrentTenant<C>
+          | undefined,
         locale: (indicators.isLocale(locale)
           ? locale
           : indicators.defaultLocale) as CurrentLocale<C>,

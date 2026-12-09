@@ -55,8 +55,8 @@ my-app-git-x.vercel.app/acme.org/login  ->  /path~acme.org/en/-/-/login
 ```
 
 Which hosts are previews is `tenant.previewHosts`. By default they are
-`localhost`, `*.localhost`, `127.0.0.1` and `*.vercel.app`, where a `*` is
-one label. Every other host is a tenant's. One deployment can answer both
+`localhost`, `*.localhost`, `127.0.0.1`, `[::1]` and `*.vercel.app`, where a
+`*` is one label. Every other host is a tenant's. One deployment can answer both
 ways: Vercel's production deployment answers at `my-app.vercel.app` as well
 as on every tenant's domain. So the choice is made per request, by a `has`
 condition on the host, and not per build.
@@ -263,7 +263,7 @@ export const config = {
       missing: [
         {
           type: 'host',
-          value: '(?:localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|[a-z0-9-]+\\.vercel\\.app)',
+          value: '(?:(?:localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|\\[|[a-z0-9-]+\\.vercel\\.app)\\.?)',
         },
       ],
     },
@@ -273,5 +273,7 @@ export const config = {
 
 The value is `indicators.config.tenant.previewPattern`, written out. It is
 grouped, since Next puts `^` and `$` around a value, which would otherwise
-bind only to the first and last of the hosts. A tenant's root on a
+bind only to the first and last of the hosts. It allows a trailing dot, which
+names the same host, and has `\\[` for `[::1]`, since Next cuts a host at its
+first colon before a condition sees it. A tenant's root on a
 preview, `/acme.org`, serves the default locale.

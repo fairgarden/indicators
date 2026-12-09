@@ -64,7 +64,7 @@ preferences it keeps are [stylesheets](/overview/stylesheets).
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `single` | — | the one tenant every host serves, previews included; always prerendered. See [One tenant](/overview/tenants#one-tenant) |
-| `previewHosts` | `PREVIEW_HOSTS`: `localhost`, `*.localhost`, `127.0.0.1`, `*.vercel.app` | hosts where the tenant is the first segment of the public path; every other host is a tenant's own. A `*` is one label |
+| `previewHosts` | `PREVIEW_HOSTS`: `localhost`, `*.localhost`, `127.0.0.1`, `[::1]`, `*.vercel.app` | hosts where the tenant is the first segment of the public path; every other host is a tenant's own. A `*` is one label |
 | `prerender` | `[]` | the hostnames `generateStaticParams` includes; the rest render on their first request |
 | `exclude` | `[]` | top-level paths served without a tenant, besides `_next` and what the plugin finds. `api` here serves the API without one, instead of at `/api/<tenant>/…`. See [An API](/overview/tenants#an-api) |
 

@@ -96,7 +96,9 @@ builds:
 - image metadata files inside the tree, whose URL in the page's tags would
   be an internal path; see [Metadata images](/overview/tenants#metadata-images)
 - routes beside the tree that cannot answer a path with a
-  [hard flag's](/overview/hard-flags) name where the hard segment goes
+  [hard flag's](/overview/hard-flags) name where the hard segment goes, and
+  rewrites of the app's own that receive such a path with an empty segment
+  pushed into it
 - with a tenant, a `proxy.ts` from `createLocaleProxy` whose matcher does
   not keep it off preview hosts; see [Tenants](/overview/tenants#the-locale-proxy)
 

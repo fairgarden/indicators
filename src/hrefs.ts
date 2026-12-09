@@ -184,6 +184,12 @@ const unprefix = (href: string, prefix: string): string => {
  * and the tenant in it already, and a locale after them, so both are taken
  * off first and put back after: `/acme.org/fr/list` stays itself instead
  * of becoming `/acme.org/fr/acme.org/fr/list`.
+ *
+ * So an href that starts with the mount, or with the page's tenant on a
+ * preview, is taken to have them already: in an app mounted at `/id`, a
+ * page at `/id/x` cannot be linked to by its path alone, as it could not
+ * be in the default locale before. A tenant is a hostname, with dots, which
+ * no page is named after.
  */
 export const linkHref = <T extends Href>(
   config: NormalizedConfig,

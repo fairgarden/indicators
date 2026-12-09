@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import type { NextConfig } from 'next'
 import {
@@ -238,7 +239,12 @@ const reportStrayRoutes = (
   ]
   const losing = routes.filter(({ segments }) => {
     // The tree itself, which the chain writes into.
-    if (segments[0] === first && (config.tenant === undefined || segments[1] === second)) return false
+    if (
+      segments[0] === first &&
+      (config.tenant === undefined || second === undefined || segments[1] === second)
+    ) {
+      return false
+    }
     if (!segments.some(dynamic)) return false
     const reach = segments.findIndex(catchAll)
     if (reach !== -1 && reach <= at) return true
@@ -259,11 +265,93 @@ const reportStrayRoutes = (
 }
 
 /**
+ * A module of `next`: the app's, which is the one that runs it, or else
+ * the one this package resolves.
+ */
+const fromNext = <T>(root: string, id: string): T => {
+  try {
+    return createRequire(path.join(root, 'package.json'))(id) as T
+  } catch {
+    return createRequire(import.meta.url)(id) as T
+  }
+}
+
+type Node = { type: string; [key: string]: unknown }
+
+/** The value of a string literal, or of a template literal without expressions. */
+const literal = (node: unknown): string | undefined => {
+  const value = node as Node | undefined
+  if (value?.type === 'StringLiteral') return value.value as string
+  if (value?.type === 'TemplateLiteral' && (value.expressions as unknown[]).length === 0) {
+    return ((value.quasis as Array<{ value: { cooked: string } }>)[0])?.value.cooked
+  }
+  return undefined
+}
+
+/** The property of an object expression with this key. */
+const property = (node: unknown, key: string): Node | undefined => {
+  const object = node as Node | undefined
+  if (object?.type !== 'ObjectExpression') return undefined
+  return (object.properties as Node[]).find((entry) => {
+    if (entry.type !== 'ObjectProperty') return false
+    const name = entry.key as Node
+    return (name.type === 'Identifier' ? name.name : literal(name)) === key
+  })?.value as Node | undefined
+}
+
+/**
+ * Whether a proxy file is the locale proxy and its matcher keeps it off
+ * preview hosts: an entry whose `missing` names the host by exactly
+ * `pattern`. Undefined when the file cannot be read that plainly.
+ */
+const proxyKeepsOffPreviews = (
+  root: string,
+  source: string,
+  pattern: string
+): { localeProxy: boolean; keptOff: boolean } | undefined => {
+  let body: Node[]
+  try {
+    const { parse } = fromNext<{
+      parse: (code: string, options: object) => { program: { body: Node[] } }
+    }>(root, 'next/dist/compiled/babel/parser')
+    body = parse(source, { sourceType: 'module', plugins: ['typescript', 'jsx'] }).program.body
+  } catch {
+    return undefined
+  }
+  const localeProxy = body.some(
+    (node) =>
+      node.type === 'ImportDeclaration' &&
+      (node.source as Node).value === '@fairgarden/indicators/proxy'
+  )
+  const config = body
+    .filter((node) => node.type === 'ExportNamedDeclaration')
+    .flatMap((node) => {
+      const declaration = node.declaration as Node | null
+      return declaration?.type === 'VariableDeclaration' ? (declaration.declarations as Node[]) : []
+    })
+    .find((declarator) => (declarator.id as Node).name === 'config')?.init
+  const matcher = property(config, 'matcher')
+  const entries = matcher?.type === 'ArrayExpression' ? (matcher.elements as Node[]) : matcher ? [matcher] : []
+  const keptOff = entries.some((entry) => {
+    const missing = property(entry, 'missing')
+    return (
+      missing?.type === 'ArrayExpression' &&
+      (missing.elements as Node[]).some(
+        (condition) =>
+          literal(property(condition, 'type')) === 'host' &&
+          literal(property(condition, 'value')) === pattern
+      )
+    )
+  })
+  return { localeProxy, keptOff }
+}
+
+/**
  * Say so when the locale proxy would act on a preview's root. There `/`
  * names no tenant, and a visitor sent to `/fr` lands on a tenant called
  * `fr`. Its matcher keeps it off preview hosts with a `missing` condition
  * holding `previewPattern` as it is, written out, since Next reads a
- * matcher from the source; this checks it is there and up to date.
+ * matcher from the source; this checks the parsed matcher has it.
  */
 const reportProxyMatcher = (root: string, config: NormalizedConfig): void => {
   const pattern = config.tenant?.previewPattern
@@ -277,14 +365,102 @@ const reportProxyMatcher = (root: string, config: NormalizedConfig): void => {
     .find((candidate) => existsSync(candidate))
   if (!file) return
   const source = readFileSync(file, 'utf8')
-  if (!source.includes('@fairgarden/indicators/proxy')) return
-  // In a string literal each backslash is written twice; in String.raw once.
-  if (source.includes(pattern.replaceAll('\\', '\\\\')) || source.includes(pattern)) return
+  const read = proxyKeepsOffPreviews(root, source, pattern) ?? {
+    // Without a parser, the text will do.
+    localeProxy: source.includes('@fairgarden/indicators/proxy'),
+    keptOff: source.includes(pattern.replaceAll('\\', '\\\\')) || source.includes(pattern),
+  }
+  if (!read.localeProxy || read.keptOff) return
   reportOnce(
     '__FG_INDICATORS_PROXY_REPORTED',
     root,
     `${path.relative(root, file)} negotiates the locale at the root of preview hosts too, where it names no tenant. ` +
       `Give its matcher { source: '/', missing: [{ type: 'host', value: ${JSON.stringify(pattern)} }] }.\n`
+  )
+}
+
+/** Whether a rewrite sends the request out of Next, to another origin. */
+const external = (rewrite: Rewrite): boolean => /^https?:\/\//i.test(rewrite.destination)
+
+/**
+ * Paths with a hard flag's name pushed off its place, one for each way a
+ * path the chain left alone can start, to test the app's rewrites against.
+ */
+const pushedPaths = (
+  config: NormalizedConfig,
+  options: RewriteOptions,
+  hardFlags: NormalizedHardFlag[]
+): string[] => {
+  const locales = new Set(config.locales)
+  const depth = config.segments.length
+  const sheets = config.stylesheets
+    .filter((sheet) => sheet.href.indexOf('/', 1) !== -1)
+    .map((sheet) => sheet.href.split('/')[1] ?? '')
+  const outside = [
+    ...(options.exclude ?? []),
+    ...(options.excludeStems ?? []),
+    ...sheets,
+    ...(config.tenant ? [...config.tenant.exclude, 'api', '-'] : config.exclude),
+  ]
+  const inside = config.tenant
+    ? [...config.exclude, ...(options.underTenant?.exclude ?? []), ...(options.underTenant?.excludeStems ?? [])]
+    : []
+  const fill = (count: number) => '/x'.repeat(Math.max(count, 0))
+  return hardFlags.flatMap((flag) => [
+    ...outside
+      .filter((name) => name && !locales.has(name))
+      .map((name) => `/${name}${fill(depth - 1)}/-/${flag.key}/x`),
+    ...(depth > 1
+      ? inside
+          .filter((name) => name && !locales.has(name))
+          .map((name) => `/host~example.com/${name}${fill(depth - 2)}/-/${flag.key}/x`)
+      : []),
+  ])
+}
+
+/**
+ * Say so when a rewrite of the app's own can receive a path whose hard
+ * flag's name was pushed off its place: an internal one in `afterFiles`,
+ * an external one after it, or one in `fallback`. Next hands each the path
+ * as the push left it, so `/api/v1/features/beta` would be proxied as
+ * `/v1/features/-/beta`. Tested with Next's own matcher.
+ */
+const reportPushedRewrites = (
+  root: string,
+  config: NormalizedConfig,
+  options: RewriteOptions,
+  hardFlags: NormalizedHardFlag[],
+  rewrites: Rewrite[]
+): void => {
+  if (hardFlags.length === 0 || rewrites.length === 0) return
+  let getPathMatch: (source: string, options: object) => (pathname: string) => unknown
+  try {
+    ;({ getPathMatch } = fromNext<{ getPathMatch: typeof getPathMatch }>(
+      root,
+      'next/dist/shared/lib/router/utils/path-match'
+    ))
+  } catch {
+    return
+  }
+  const paths = pushedPaths(config, options, hardFlags)
+  const reached = rewrites.filter((rewrite) => {
+    try {
+      const match = getPathMatch(rewrite.source, { strict: true, removeUnnamedParams: true })
+      return paths.some((pathname) => match(pathname) !== false)
+    } catch {
+      return false
+    }
+  })
+  if (reached.length === 0) return
+  reportOnce(
+    '__FG_INDICATORS_PUSHED_REPORTED',
+    root,
+    `These rewrites of the app's own can receive a path with an empty segment pushed in front of a hard flag's name (${hardFlags
+      .map((flag) => flag.key)
+      .join(', ')}) in segment ${config.segments.length + 1}:\n${reached
+      .map((rewrite) => `  - ${rewrite.source} -> ${rewrite.destination}`)
+      .join('\n')}\n` +
+      'An external rewrite in afterFiles that comes before the first internal one sees the path as it was.\n'
   )
 }
 
@@ -506,6 +682,16 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
       ] as Headers,
     rewrites: async () => {
       const own = toPhases(await call(nextConfig.rewrites))
+      // The push goes ahead of the app's first internal rewrite, which could
+      // otherwise carry a stray path into a gated route. An external one
+      // before that sends the request away from Next, where nothing gated
+      // renders, so it may see the path as it was.
+      const firstInternal = own.afterFiles.findIndex((rewrite) => !external(rewrite))
+      const split = firstInternal === -1 ? own.afterFiles.length : firstInternal
+      const after = own.afterFiles.slice(split)
+      if (hard.afterFiles.length > 0) {
+        reportPushedRewrites(root, indicators.config, detected, hardFlags, [...after, ...own.fallback])
+      }
       return {
         ...own,
         beforeFiles: [
@@ -513,9 +699,7 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
           ...indicatorsRewrites(indicators.config, detected),
           ...hard.beforeFiles,
         ],
-        // Ahead of the app's own: it only ever moves a hard flag's name off
-        // its place, in a path nothing has served yet.
-        afterFiles: [...hard.afterFiles, ...own.afterFiles],
+        afterFiles: [...own.afterFiles.slice(0, split), ...hard.afterFiles, ...after],
         fallback: [...own.fallback, ...hard.fallback],
       }
     },

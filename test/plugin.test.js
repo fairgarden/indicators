@@ -429,7 +429,56 @@ test('reports a locale proxy whose matcher would act on a preview\'s root', () =
     'proxy.ts': proxy(`[{ source: '/', missing: [{ type: 'host', value: '${value}' }] }]`),
   })
   assert.equal(reported(() => withFairGardenIndicators({}, site, { root: kept })), '')
+  // the pattern under has, or in a comment, keeps nothing off
+  const under = app(['proxy.ts'], {
+    'proxy.ts': proxy(`[{ source: '/', has: [{ type: 'host', value: '${value}' }] }]`),
+  })
+  assert.match(reported(() => withFairGardenIndicators({}, site, { root: under })), /negotiates the locale/)
+  const commented = app(['proxy.ts'], { 'proxy.ts': `// '${value}'\n` + proxy("['/']") })
+  assert.match(reported(() => withFairGardenIndicators({}, site, { root: commented })), /negotiates the locale/)
   // a single tenant has no previews of that kind
   const single = createIndicators({ tenant: 'acme.org', locales: ['en', 'fr'], defaultLocale: 'en' })
   assert.equal(reported(() => withFairGardenIndicators({}, single, { root: app(['proxy.ts'], { 'proxy.ts': proxy("['/']") }) })), '')
+})
+
+test('runs the push after the app\'s leading external rewrites, and reports the rewrites that get pushed paths', async () => {
+  const site = createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en' })
+  const backend = { source: '/api/:path*', destination: 'https://backend.example.com/:path*' }
+  const internal = { source: '/health/:path*', destination: '/status/:path*' }
+  const legacy = { source: '/:path*', destination: 'https://old.example.com/:path*' }
+  let config
+  const report = reported(() => {
+    config = withFairGardenIndicators(
+      { rewrites: async () => ({ afterFiles: [backend, internal], fallback: [legacy] }) },
+      site,
+      { root: app(['app/health/route.ts', 'app/[locale]/[prefs]/[flags]/page.tsx']), hardFlags: { beta: { values: ['s'] } } }
+    )
+  })
+  assert.equal(report, '')
+  let rewrites
+  const written = []
+  const original = process.stderr.write
+  process.stderr.write = (chunk) => (written.push(String(chunk)), true)
+  try {
+    rewrites = await config.rewrites()
+  } finally {
+    process.stderr.write = original
+  }
+  // the external one first, as it was; then the push; then the internal one
+  assert.deepEqual(rewrites.afterFiles[0], backend)
+  assert.match(rewrites.afterFiles[1].source, /:hard\(beta\)/)
+  assert.deepEqual(rewrites.afterFiles[2], internal)
+  const text = written.join('')
+  assert.match(text, /segment 4/)
+  assert.match(text, /\/health\/:path\* -> \/status\/:path\*/)
+  assert.match(text, /\/:path\* -> https:\/\/old\.example\.com/)
+  assert.doesNotMatch(text, /backend/)
+})
+
+test('takes every route under [tenant] for the tree when the tenant is the only segment', () => {
+  const site = createIndicators({ tenant: true, segments: ['tenant'] })
+  const root = app(['app/[tenant]/a/b/[c]/page.tsx', 'app/[tenant]/[...slug]/page.tsx', 'app/x/[...y]/route.ts'])
+  const report = reported(() => withFairGardenIndicators({}, site, { root, hardFlags: { beta: { values: ['s'] } } }))
+  assert.doesNotMatch(report, /\[tenant\]/)
+  assert.match(report, /app\/x\/\[\.\.\.y\]\/route\.ts/)
 })

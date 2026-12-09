@@ -65,7 +65,9 @@ navigation.
 
 Absolute URLs, fragments, relative paths, a path that already starts with a
 locale, and a path starting with an excluded segment such as `/api` are left
-alone. A file in `public/` is not known to the client, so link to it with
+alone. An href that already starts with the mount, or with the page's
+tenant on a preview, is taken to have them, as one from `usePathname()`
+does. A file in `public/` is not known to the client, so link to it with
 `<a>` or name it in the config's `exclude`. With a tenant, name it in
 `tenant.exclude` instead, as a file is served without one.
 
@@ -104,7 +106,8 @@ const locale = useLocale()
 
 Decoded from `useParams()`, which holds the internal path's params. Outside
 the locale tree — a global not-found page, say — the locale is the default
-and the preferences and flags are empty. For a site in one language the
+and the preferences and flags are empty. With a [tenant](/overview/tenants),
+`tenant` is undefined there, and at a preview's root. For a site in one language the
 locale is `undefined`, `Link` leaves hrefs as they are, and `useSetLocale`
 throws.
 

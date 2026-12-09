@@ -351,7 +351,10 @@ export const tenantRewrites = (config: NormalizedConfig, options: RewriteOptions
       ? [
           ...(api
             ? [
-                { source: `/${API}/:path*`, has: preview, destination: `/${API}/${EMPTY_SEGMENT}/:path*` },
+                // Only below `/api`: `/api` alone names no tenant, and a `has` on
+                // the host whose destination used no param would hand Next the
+                // host to put in the query.
+                { source: `/${API}/:path+`, has: preview, destination: `/${API}/${EMPTY_SEGMENT}/:path+` },
                 {
                   source: `${fromPath.source}/${API}/:path*`,
                   has: preview,

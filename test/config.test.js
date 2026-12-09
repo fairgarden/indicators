@@ -229,8 +229,9 @@ test('puts the tenant first, and previews on Vercel and local hosts by default',
   assert.deepEqual(config.segments, ['tenant', 'locale', 'prefs', 'flags'])
   assert.deepEqual(config.tenant, {
     single: undefined,
-    previewHosts: ['localhost', '*.localhost', '127.0.0.1', '*.vercel.app'],
-    previewPattern: '(?:localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|[a-z0-9-]+\\.vercel\\.app)',
+    previewHosts: ['localhost', '*.localhost', '127.0.0.1', '[::1]', '*.vercel.app'],
+    previewPattern:
+      '(?:(?:localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|\\[|[a-z0-9-]+\\.vercel\\.app)\\.?)',
     prerender: [],
     exclude: ['_next'],
   })
@@ -250,7 +251,7 @@ test('takes its own preview hosts, prerendered tenants and paths without a tenan
     },
     segments: ['tenant'],
   })
-  assert.equal(config.tenant.previewPattern, '(?:[a-z0-9-]+\\.preview\\.acme\\.dev|staging\\.acme\\.dev)')
+  assert.equal(config.tenant.previewPattern, '(?:(?:[a-z0-9-]+\\.preview\\.acme\\.dev|staging\\.acme\\.dev)\\.?)')
   assert.deepEqual(config.tenant.prerender, ['acme.org', 'shop.acme.org'])
   assert.deepEqual(config.tenant.exclude, ['_next', 'health'])
   assert.equal(normalizeConfig({ tenant: { previewHosts: [] } }).tenant.previewPattern, '')

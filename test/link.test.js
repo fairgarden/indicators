@@ -197,3 +197,17 @@ test('reports the tenant\'s hostname, whichever form the segment has', () => {
   onPage({ tenant: 'host~shop.org', locale: 'en', prefs: '-', flags: '-' }, createElement(Probe))
   assert.equal(seen.tenant, 'shop.org')
 })
+
+test('reports no tenant outside the tenant tree', () => {
+  const { useIndicators } = createNavigation(tenantSite)
+  let seen
+  const Probe = () => {
+    seen = useIndicators()
+    return null
+  }
+  // a preview's root, or a global not-found page: no tenant segment at all
+  onPage({}, createElement(Probe))
+  assert.equal(seen.tenant, undefined)
+  onPage({ tenant: 'acme.org' }, createElement(Probe))
+  assert.equal(seen.tenant, undefined)
+})
