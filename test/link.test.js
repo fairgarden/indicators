@@ -52,7 +52,7 @@ test('reports the default locale and no values outside the locale tree', () => {
     return null
   }
   renderToStaticMarkup(createElement(Probe))
-  assert.deepEqual(seen, { locale: 'en', prefs: {}, flags: {}, current: 'en' })
+  assert.deepEqual(seen, { tenant: undefined, locale: 'en', prefs: {}, flags: {}, current: 'en' })
 })
 
 // `useParams` reads this context; on a page it holds the internal route's
@@ -166,4 +166,34 @@ test('leaves hrefs alone and reports no locale for a site in one language', () =
   }
   renderToStaticMarkup(createElement(Probe))
   assert.equal(seen, undefined)
+})
+
+// ---- tenants -----------------------------------------------------------------
+
+const tenantSite = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
+
+test('puts the tenant into hrefs on a preview, between the locale and the mount', () => {
+  const { Link } = createNavigation(tenantSite, { mount: '/id' })
+  const previewPage = { tenant: '~acme.org', locale: 'fr', prefs: '-', flags: '-' }
+  assert.equal(onPage(previewPage, createElement(Link, { href: '/about' }, 'x')), '<a href="/id/acme.org/fr/about">x</a>')
+  assert.equal(
+    onPage(previewPage, createElement(Link, { href: '/about', locale: 'en' }, 'x')),
+    '<a href="/id/acme.org/about">x</a>'
+  )
+  // on the tenant's own domain the host says which tenant it is
+  const ownPage = { tenant: 'acme.org', locale: 'fr', prefs: '-', flags: '-' }
+  assert.equal(onPage(ownPage, createElement(Link, { href: '/about' }, 'x')), '<a href="/id/fr/about">x</a>')
+})
+
+test('reports the tenant\'s hostname, whichever form the segment has', () => {
+  const { useIndicators } = createNavigation(tenantSite)
+  let seen
+  const Probe = () => {
+    seen = useIndicators()
+    return null
+  }
+  onPage({ tenant: '~acme.org', locale: 'fr', prefs: '-', flags: '-' }, createElement(Probe))
+  assert.equal(seen.tenant, 'acme.org')
+  onPage({ tenant: 'shop.org', locale: 'en', prefs: '-', flags: '-' }, createElement(Probe))
+  assert.equal(seen.tenant, 'shop.org')
 })

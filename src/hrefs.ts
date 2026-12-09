@@ -1,4 +1,4 @@
-import type { NormalizedConfig } from './config.ts'
+import { isHostname, TENANT_FROM_PATH, type NormalizedConfig } from './config.ts'
 
 /**
  * The shape of a `next/link` href, without depending on Next to say so.
@@ -67,6 +67,58 @@ export const localizeHref = <T extends Href>(
   if (typeof href === 'string') return localizePath(config, href, locale) as T
   if (href && typeof href === 'object' && typeof href.pathname === 'string') {
     return { ...href, pathname: localizePath(config, href.pathname, locale) } as T
+  }
+  return href
+}
+
+export interface Tenant {
+  /** The tenant's hostname. */
+  host: string
+  /** Whether it was the first segment of the public path, as on a preview host. */
+  inPath: boolean
+}
+
+/**
+ * What a tenant segment names, or undefined when it is not one: anything
+ * but a lowercase hostname, with the marker in front when it was taken from
+ * the path. The empty segment a request without a host gets is not.
+ */
+export const decodeTenant = (segment: unknown): Tenant | undefined => {
+  if (typeof segment !== 'string') return undefined
+  const inPath = segment.startsWith(TENANT_FROM_PATH)
+  const host = inPath ? segment.slice(TENANT_FROM_PATH.length) : segment
+  return isHostname(host) ? { host, inPath } : undefined
+}
+
+/**
+ * Move an app-relative path under the tenant of the page it is on, when
+ * that tenant came from the path: on a preview host every link carries it,
+ * and on a tenant's own domain none does. A path served without a tenant —
+ * `_next`, the config's `tenant.exclude` — stays where it is, and so does
+ * anything not rooted at `/`.
+ */
+export const tenantPath = (
+  config: NormalizedConfig,
+  href: string,
+  /** The page's `tenant` param, as the route has it. */
+  segment: unknown
+): string => {
+  const tenant = config.tenant ? decodeTenant(segment) : undefined
+  if (!tenant?.inPath) return href
+  if (!href.startsWith('/') || href.startsWith('//')) return href
+  if (config.tenant?.exclude.includes(firstSegment(href.slice(0, pathEnd(href))))) return href
+  return mountHref(href, `/${tenant.host}`)
+}
+
+/** `tenantPath` for whatever a `next/link` accepts. */
+export const tenantHref = <T extends Href>(
+  config: NormalizedConfig,
+  href: T,
+  segment: unknown
+): T => {
+  if (typeof href === 'string') return tenantPath(config, href, segment) as T
+  if (href && typeof href === 'object' && typeof href.pathname === 'string') {
+    return { ...href, pathname: tenantPath(config, href.pathname, segment) } as T
   }
   return href
 }

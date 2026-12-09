@@ -1,0 +1,209 @@
+# Tenants
+
+One app can serve many sites, each on a domain of its own.
+
+The tenant is a segment of its own, in front of the locale, and it holds
+the site's hostname:
+
+```ts
+// lib/indicators.ts
+export const indicators = createIndicators({
+  tenant: true,
+  locales: ['en', 'fr'],
+  defaultLocale: 'en',
+  prefs: { theme: { values: ['light', 'dark'] } },
+})
+```
+
+```
+app/[tenant]/[locale]/[prefs]/[flags]/login/page.tsx
+```
+
+Like everything else here, it is a rewrite. Nothing runs per request to
+pick the tenant.
+
+## On a tenant's domain
+
+A rewrite whose `has` condition captures the host puts it in front of the
+path, before the locale step:
+
+```
+acme.org/login        ->  /acme.org/en/-/-/login
+shop.acme.org/fr      ->  /shop.acme.org/fr/-/-
+```
+
+Next hands a `host` condition the hostname lowercased and without its port,
+and that is the form the segment has. No list of tenants is needed to route.
+Every domain the deployment answers to is a tenant, and whether that tenant
+exists is up to the app. [`read`](/functions/read) gives the hostname, and
+the page looks it up and calls `notFound()` for one it does not know.
+
+The path never chooses the tenant there. `acme.org/shop.org/login` becomes
+`/acme.org/en/-/-/shop.org/login`, which matches nothing, and an internal
+path asked for directly gets a locale and segments put in front of it again,
+like any other path. A request with no `Host` at all gets the tenant `-`,
+which is not a hostname, so `read` calls `notFound()`.
+
+## On a preview
+
+A preview deployment answers at an address of its own, such as
+`my-app-git-x.vercel.app`, and no tenant's domain points at it. There the
+tenant is the first segment of the public path:
+
+```
+my-app-git-x.vercel.app/acme.org/login  ->  /~acme.org/en/-/-/login
+```
+
+Which hosts are previews is `tenant.previewHosts`. By default they are
+`localhost`, `*.localhost`, `127.0.0.1` and `*.vercel.app`, where a `*` is
+one label. Every other host is a tenant's. One deployment can answer both
+ways: Vercel's production deployment answers at `my-app.vercel.app` as well
+as on every tenant's domain. So the choice is made per request, by a `has`
+condition on the host, and not per build.
+
+```ts
+import { createIndicators, PREVIEW_HOSTS } from '@fairgarden/indicators'
+
+export const indicators = createIndicators({
+  tenant: { previewHosts: [...PREVIEW_HOSTS, '*.preview.acme.dev'] },
+  // …
+})
+```
+
+A preview's root, `/`, names no tenant and is not rewritten. An
+`app/page.tsx` beside `app/[tenant]/` serves it, with a list of tenants to
+try, say.
+
+## Why the marker
+
+The links differ. On `acme.org` a link to the settings is `/settings`. On a
+preview it has to be `/acme.org/settings`, or it would leave the tenant. A
+page carries its links, so the two cannot share a cached copy. The rewrite
+therefore marks a tenant taken from the path with `~`, which no hostname
+contains, and `/~acme.org/…` and `/acme.org/…` are two cache keys.
+
+[`read`](/functions/read) gives the hostname either way. `Link` and
+`useHref` from [`createNavigation`](/functions/createNavigation) see the
+marker and carry the tenant, and [`href`](/functions/href) does too when
+given the page's params:
+
+```tsx
+// on my-app-git-x.vercel.app/acme.org/fr/login
+<Link href="/settings" />   // /acme.org/fr/settings
+
+// on acme.org/fr/login
+<Link href="/settings" />   // /fr/settings
+```
+
+## Without a tenant
+
+Some paths are the same for every tenant. They are served as they are, on
+either kind of host:
+
+- `_next`, which is Next's own
+- every file in `public/`, stylesheets included
+- whatever sits at the top of `app/` beside `app/[tenant]/`, such as a
+  health check or `robots.ts`
+- the config's `tenant.exclude`
+
+The plugin finds all but the last by looking at the app.
+
+A file in `public/` has no tenant. `acme.org/logo.svg` and
+`my-app-git-x.vercel.app/logo.svg` are both `public/logo.svg`, and
+`/acme.org/logo.svg` on a preview is a page path, not the file. Refer to a
+file by its own path, as in `<img src="/logo.svg">`, never through `Link`.
+What differs per tenant, such as a logo or colours, belongs in its pages,
+which are cached per tenant.
+
+What sits at the top of `app/[tenant]/` beside `[locale]` is served under
+the tenant but without a locale, such as a feed per tenant,
+`app/[tenant]/feed/route.ts`, or a sitemap per tenant,
+`app/[tenant]/sitemap.ts`. The config's `exclude`, with the `.well-known` it
+always has, names paths there. A route handler reads the hostname with
+`indicators.tenant.read(params)`, since the raw param carries the marker on
+a preview.
+
+## An API
+
+An API's tenant comes after `/api` instead, because the Pages Router serves
+an API route only from `pages/api/`. Its public paths are the ones a page
+would have, and both routers serve it from the same place:
+
+```
+acme.org/api/orders                     ->  /api/acme.org/orders
+my-app-git-x.vercel.app/acme.org/api/orders  ->  /api/~acme.org/orders
+```
+
+```
+app/api/[tenant]/orders/route.ts
+pages/api/[tenant]/orders.ts
+```
+
+A request on a preview that already starts with `/api` is in the internal
+form, and gets the empty tenant `-` in front, which `read` refuses. On a
+tenant's domain the path after `/api` is just the path. To serve an API that
+is the same for every tenant, name `api` in `tenant.exclude`; it is then at
+`/api/…` on every host, with no tenant at all.
+
+## One tenant
+
+An app written for many tenants can be deployed for one, such as a single
+organisation's own site, without a change to its code. Set the hostname on
+the deployment:
+
+```
+FG_TENANT=acme.org
+```
+
+Every host then serves that tenant, previews included, so a preview's paths
+are the same as on the real domain, `my-app-git-x.vercel.app/login`, with
+no tenant in them. The rewrites have no condition on the host, links never
+carry the tenant, and the tenant is always prerendered. The tree is still
+`app/[tenant]/…`. An app without a tenant segment ignores the variable, so a
+monolith sets it once for all of its apps.
+
+Only the server reads it: the rewrites when `next.config.ts` loads, and
+`generateStaticParams`. Links follow the segment, which is never marked
+here, so the browser bundle needs nothing. An app that is only ever
+deployed for one tenant can say so in its config instead, with
+`tenant: 'acme.org'`, short for `tenant: { single: 'acme.org' }`. When
+both are set, they have to agree.
+
+## Prerendering
+
+By default no tenant is prerendered. `generateStaticParams` returns nothing,
+and each tenant's pages render on their first request and are cached from
+then on. List the tenants worth building ahead of time in `tenant.prerender`.
+Only their pages on their own domains are prerendered; a preview renders on
+demand. A single tenant is always prerendered. With Cache Components on,
+Next refuses an empty `generateStaticParams`, so list at least one.
+
+## The locale proxy
+
+The [proxy](/overview/locales) negotiates at `/`. On a tenant's domain, and
+on every host with a single tenant, that is the tenant's root, so it works
+as it does for any site. On a preview of many tenants, `/` names no tenant,
+and a visitor sent to `/fr` would land on a tenant called `fr`. Keep the
+proxy off preview hosts with a `missing` condition in its matcher, which
+Next reads from the source like the rest of it:
+
+```ts
+// proxy.ts
+export const proxy = createLocaleProxy(indicators)
+export const config = {
+  matcher: [
+    {
+      source: '/',
+      missing: [
+        {
+          type: 'host',
+          value: 'localhost|[a-z0-9-]+\\.localhost|127\\.0\\.0\\.1|[a-z0-9-]+\\.vercel\\.app',
+        },
+      ],
+    },
+  ],
+}
+```
+
+The value is `indicators.config.tenant.previewPattern`, written out. A
+tenant's root on a preview, `/acme.org`, serves the default locale.

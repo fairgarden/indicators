@@ -88,3 +88,39 @@ test('applies the locale before the mount', () => {
   assert.equal(mountHref(localizePath(config, '/login', 'fr'), '/id'), '/id/fr/login')
   assert.equal(mountHref(localizePath(config, '/login', 'en'), '/id'), '/id/login')
 })
+
+// ---- tenants -----------------------------------------------------------------
+
+import { decodeTenant, tenantHref, tenantPath } from '../dist/hrefs.js'
+
+const tenanted = normalizeConfig({ tenant: { exclude: ['health'] }, locales: ['en', 'fr'], defaultLocale: 'en' })
+
+test('decodes a tenant segment to its hostname, and whether it came from the path', () => {
+  assert.deepEqual(decodeTenant('acme.org'), { host: 'acme.org', inPath: false })
+  assert.deepEqual(decodeTenant('~acme.org'), { host: 'acme.org', inPath: true })
+  assert.deepEqual(decodeTenant('localhost'), { host: 'localhost', inPath: false })
+  for (const segment of ['-', '~~acme.org', 'Acme.org', 'acme.org.', 'acme..org', '~', '', undefined, ['acme.org']]) {
+    assert.equal(decodeTenant(segment), undefined, String(segment))
+  }
+})
+
+test('carries the tenant only where it came from the path', () => {
+  assert.equal(tenantPath(tenanted, '/login', '~acme.org'), '/acme.org/login')
+  assert.equal(tenantPath(tenanted, '/', '~acme.org'), '/acme.org/')
+  assert.equal(tenantPath(tenanted, '/fr/login?x=1', '~acme.org'), '/acme.org/fr/login?x=1')
+  assert.equal(tenantPath(tenanted, '/login', 'acme.org'), '/login')
+  // an API's public path has the tenant first too, on a preview
+  assert.equal(tenantPath(tenanted, '/api/orders', '~acme.org'), '/acme.org/api/orders')
+  // what is served without one, and what is not the app's, stays
+  for (const href of ['/health', '/_next/x', 'https://example.com/x', '//cdn.example/x', '#top', 'about']) {
+    assert.equal(tenantPath(tenanted, href, '~acme.org'), href)
+  }
+  // never twice
+  assert.equal(tenantPath(tenanted, '/acme.org/login', '~acme.org'), '/acme.org/login')
+  // nothing without a tenant segment in the config
+  assert.equal(tenantPath(config, '/login', '~acme.org'), '/login')
+  assert.deepEqual(tenantHref(tenanted, { pathname: '/login', query: { a: 1 } }, '~acme.org'), {
+    pathname: '/acme.org/login',
+    query: { a: 1 },
+  })
+})

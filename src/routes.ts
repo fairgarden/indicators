@@ -2,6 +2,7 @@ import {
   DEFAULT_STYLESHEET,
   escapeRegExp,
   stylesheetFile,
+  TENANT_FROM_PATH,
   type NormalizedConfig,
   type NormalizedHardFlag,
   type NormalizedIndicator,
@@ -23,6 +24,9 @@ import { EMPTY_SEGMENT, PAIR_SEPARATOR, VALUE_SEPARATOR } from './segments.ts'
  * produced. That is what lets this be a chain of small steps rather than one
  * rewrite per combination:
  *
+ *  0. with a tenant, the host goes in front of the path — or, on a preview
+ *     host, the tenant already there is marked as taken from the path — and
+ *     every later step works on what follows it
  *  1. a path without a locale gets the default one
  *  2. an empty segment is inserted after the locale for each of the
  *     preferences and flags segments the tree has
@@ -55,14 +59,18 @@ export interface Redirect {
   source: string
   destination: string
   permanent: boolean
+  has?: Has[]
+  missing?: Has[]
 }
 
 export interface Header {
   source: string
   headers: Array<{ key: string; value: string }>
+  has?: Has[]
+  missing?: Has[]
 }
 
-export interface RewriteOptions {
+export interface Exclusions {
   /**
    * Further top-level paths to leave alone, found by looking at the app: the
    * files in `public/`, the routes that sit outside the locale tree.
@@ -74,6 +82,15 @@ export interface RewriteOptions {
    * `sitemap.ts`.
    */
   excludeStems?: readonly string[]
+}
+
+export interface RewriteOptions extends Exclusions {
+  /**
+   * With a tenant segment, the same for the paths just after it: what sits
+   * at the top of `app/[tenant]/` beside the next segment. `exclude` and
+   * `excludeStems` are then the paths served without a tenant.
+   */
+  underTenant?: Exclusions
 }
 
 const alternation = (values: readonly string[]): string => values.map(escapeRegExp).join('|')
@@ -96,6 +113,24 @@ const hasSegment = (config: NormalizedConfig, segment: Segment): boolean =>
 const firstSegment = (pathname: string): string => pathname.split('/')[1] ?? ''
 
 /**
+ * The tenant segment as a source and a destination, `/:tenant(...)` and
+ * `/:tenant`, or empty without one. Its param carries the lookahead for
+ * what is served without a tenant, so `/_next/static/x.js` is never taken
+ * for a tenant and a path.
+ */
+const tenantPath = (
+  config: NormalizedConfig,
+  options: RewriteOptions,
+  anchored = true
+): { source: string; destination: string } => {
+  if (!config.tenant) return { source: '', destination: '' }
+  return {
+    source: anchored ? `/:tenant((?!${excluded(config, options, 'outside')})[^/]+)` : '/:tenant',
+    destination: '/:tenant',
+  }
+}
+
+/**
  * The path up to and including the last indicator segment, as a source and
  * as a destination, with a segment's param given a custom pattern:
  * `/:locale(en|fr)/:prefs(...)/:flags`. The base every later step hangs
@@ -104,7 +139,8 @@ const firstSegment = (pathname: string): string => pathname.split('/')[1] ?? ''
  * With locales, `:locale(en|fr)` anchors every source: a path Next serves
  * itself, or a file in `public/`, does not start with one. Without, the
  * first segment's param carries the same lookahead the locale step uses,
- * so `/_next/static/x.js` is never mistaken for two indicator segments.
+ * so `/_next/static/x.js` is never mistaken for two indicator segments. A
+ * tenant goes in front, with a lookahead of its own.
  */
 const segmentPath = (
   config: NormalizedConfig,
@@ -113,15 +149,17 @@ const segmentPath = (
   /** Off for a source that something else anchors, such as the marker a cleanup looks for. */
   anchored = true
 ): { source: string; destination: string } => {
-  let source = ''
-  let destination = ''
+  const tenant = tenantPath(config, options, anchored)
+  let source = tenant.source
+  let destination = tenant.destination
   let first = true
   for (const segment of config.segments) {
+    if (segment === 'tenant') continue
     if (segment === 'locale') {
       source += `/${localeParam(config)}`
       destination += '/:locale'
     } else {
-      const anchor = first && anchored ? `(?!${excluded(config, options)})` : ''
+      const anchor = first && anchored ? `(?!${excluded(config, options, 'inside')})` : ''
       const pattern = patterns[segment]
       const custom = pattern ? pattern.slice(1, -1) : ''
       source += anchor || custom ? `/:${segment}(${anchor}${custom || '[^/]+'})` : `/:${segment}`
@@ -132,14 +170,37 @@ const segmentPath = (
   return { source, destination }
 }
 
+interface Names {
+  names: string[]
+  stems: string[]
+}
+
+const merge = (...lists: Names[]): Names => ({
+  names: [...new Set(lists.flatMap((list) => list.names))].filter((name) => name !== ''),
+  stems: [...new Set(lists.flatMap((list) => list.stems))].filter((stem) => stem !== ''),
+})
+
 /**
- * A negative lookahead for everything a path may start with and still not be
- * localized. Each entry has to be a whole segment: `en` must not exclude
- * `/entries`.
+ * Where a path is left alone.
+ *
+ * Without a tenant there is one place, the top of the public path, and
+ * everything is left alone there. With one there are two: `outside` is
+ * what is served without a tenant — Next's own paths, the files in
+ * `public/`, the stylesheets, routes beside `app/[tenant]/` — and `inside`
+ * what follows the tenant without a locale, such as `api`. A public path on
+ * a tenant's own domain may start with either, which is `public`.
+ */
+type Where = 'outside' | 'inside' | 'public'
+
+/**
+ * A negative lookahead for everything a path may start with, at `where`,
+ * and still not be localized. Each entry has to be a whole segment: `en`
+ * must not exclude `/entries`.
  */
 const excluded = (
   config: NormalizedConfig,
   options: RewriteOptions,
+  where: Where,
   /**
    * On to ask what is a page instead, which leaves out what only the
    * rewrites have to: a path starting with a locale is a page, and so is
@@ -154,32 +215,142 @@ const excluded = (
   const inDirectory = sheets.filter((sheet) => sheet.href.indexOf('/', 1) !== -1)
   const atRoot = sheets.filter((sheet) => sheet.href.indexOf('/', 1) === -1)
 
-  const names = [
-    ...new Set([
-      ...(pages ? [] : config.locales),
-      ...config.exclude,
-      ...(options.exclude ?? []),
-      ...inDirectory.map((sheet) => firstSegment(sheet.href)),
-    ]),
-  ].filter((name) => name !== '')
-  const stems = [
-    ...new Set([...(options.excludeStems ?? []), ...atRoot.map((sheet) => sheet.base.slice(1))]),
-  ]
+  const files: Names = {
+    names: [...(options.exclude ?? []), ...inDirectory.map((sheet) => firstSegment(sheet.href))],
+    stems: [...(options.excludeStems ?? []), ...atRoot.map((sheet) => sheet.base.slice(1))],
+  }
+  const routes: Names = {
+    names: [...(pages ? [] : config.locales), ...config.exclude],
+    stems: [],
+  }
+
+  let found: Names
+  if (!config.tenant) {
+    found = merge(files, routes)
+  } else {
+    // `api` too: its tenant comes after it, so it never starts a tenant's path.
+    const outside = merge(files, { names: [...config.tenant.exclude, API], stems: [] })
+    const inside = merge(routes, {
+      names: [...(options.underTenant?.exclude ?? [])],
+      stems: [...(options.underTenant?.excludeStems ?? [])],
+    })
+    found = where === 'outside' ? outside : where === 'inside' ? inside : merge(outside, inside)
+  }
+
   return [
-    ...names.map((name) => `${escapeRegExp(name)}(?:/|$)`),
-    ...stems.map((stem) => `${escapeRegExp(stem)}(?:\\.[^/]*)?(?:/|$)`),
+    ...found.names.map((name) => `${escapeRegExp(name)}(?:/|$)`),
+    ...found.stems.map((stem) => `${escapeRegExp(stem)}(?:\\.[^/]*)?(?:/|$)`),
   ].join('|')
+}
+
+/**
+ * With a tenant, where an API is served: the tenant goes after it,
+ * `/api/acme.org/orders`, since the Pages Router serves an API route only
+ * from `pages/api/`. So `pages/api/[tenant]/` and `app/api/[tenant]/` both
+ * work, unless `tenant.exclude` names it, which serves it without a tenant.
+ */
+const API = 'api'
+
+/**
+ * A condition on the request's host being a preview one, or nothing when
+ * none are — nor when one tenant is served on every host, previews included.
+ */
+const previewHost = (config: NormalizedConfig): Has[] =>
+  config.tenant?.previewPattern && config.tenant.single === undefined
+    ? [{ type: 'host', value: `(?:${config.tenant.previewPattern})` }]
+    : []
+
+/**
+ * Step 0, with a tenant: give every path one.
+ *
+ * On a preview host the tenant is the first segment of the public path
+ * already, and only gets its marker, so its pages are cached apart from the
+ * same tenant's on its own domain, whose links leave the tenant out. On any
+ * other host the host is the tenant, put in front of the path; a path that
+ * names another tenant there gets the locale after it like any other path,
+ * and matches nothing. A request with no host at all gets the empty
+ * segment, which no tenant is, so an internal path cannot be asked for
+ * without one.
+ *
+ * An API gets its tenant after `/api` instead: `/api/orders` on a tenant's
+ * domain and `/acme.org/api/orders` on a preview, the same public paths a
+ * page would have, become `/api/acme.org/orders` and `/api/~acme.org/orders`.
+ * On a preview, a path that already starts with `/api` — the internal form
+ * — gets the empty segment for its tenant first.
+ *
+ * With a single tenant there is no condition at all: every path on every
+ * host gets that tenant, as a tenant's own domain would.
+ *
+ * The path step comes before the root's, whose result would match it.
+ */
+export const tenantRewrites = (config: NormalizedConfig, options: RewriteOptions = {}): Rewrite[] => {
+  if (!config.tenant) return []
+  const { single } = config.tenant
+  const outside = excluded(config, options, 'outside')
+  const preview = previewHost(config)
+  const own: Pick<Rewrite, 'has' | 'missing'> =
+    single === undefined
+      ? {
+          has: [{ type: 'host', value: '(?<tenant>.+)' }],
+          ...(preview.length > 0 ? { missing: preview } : {}),
+        }
+      : {}
+  // A hostname has no character a destination would read as anything else.
+  const tenant = single === undefined ? '/:tenant' : `/${single}`
+  const api = !config.tenant.exclude.includes(API)
+
+  return [
+    ...(preview.length > 0
+      ? [
+          ...(api
+            ? [
+                {
+                  source: `/${API}/:path*`,
+                  has: preview,
+                  destination: `/${API}/${EMPTY_SEGMENT}/:path*`,
+                },
+                {
+                  source: `/:tenant((?!${outside})[^/]+)/${API}/:path*`,
+                  has: preview,
+                  destination: `/${API}/${TENANT_FROM_PATH}:tenant/:path*`,
+                },
+              ]
+            : []),
+          {
+            source: `/:tenant((?!${outside})[^/]+)/:path*`,
+            has: preview,
+            destination: `/${TENANT_FROM_PATH}:tenant/:path*`,
+          },
+        ]
+      : []),
+    ...(api ? [{ source: `/${API}/:path*`, ...own, destination: `/${API}${tenant}/:path*` }] : []),
+    { source: `/:path((?!${outside}).+)`, ...own, destination: `${tenant}/:path` },
+    { source: '/', ...own, destination: tenant },
+    ...(single === undefined
+      ? [
+          {
+            source: '/:path*',
+            missing: [{ type: 'host' as const, value: '.+' }],
+            destination: `/${EMPTY_SEGMENT}/:path*`,
+          },
+        ]
+      : []),
+  ]
 }
 
 /**
  * Steps 1 and 2: a locale for every path, then the empty segments. Without
  * locales, the empty segments go in front of every path the locale step
- * would have localized, and the root gets them alone.
+ * would have localized, and the root gets them alone. With a tenant, all of
+ * it happens after the tenant, and its root is the root.
  */
 export const localeRewrites = (config: NormalizedConfig, options: RewriteOptions = {}): Rewrite[] => {
   const empty = `/${EMPTY_SEGMENT}`.repeat(
-    config.segments.filter((segment) => segment !== 'locale').length
+    config.segments.filter((segment) => segment === 'prefs' || segment === 'flags').length
   )
+  const tenant = tenantPath(config, options)
+  const root = tenant.source || '/'
+  const inside = excluded(config, options, 'inside')
 
   // The path step first: the root's result would match it otherwise, and
   // the empty segments would be inserted twice. (With a locale, a localized
@@ -187,23 +358,26 @@ export const localeRewrites = (config: NormalizedConfig, options: RewriteOptions
   if (!hasSegment(config, 'locale')) {
     if (empty === '') return []
     return [
-      { source: `/:path((?!${excluded(config, options)}).+)`, destination: `${empty}/:path` },
-      { source: '/', destination: empty },
+      {
+        source: `${tenant.source}/:path((?!${inside}).+)`,
+        destination: `${tenant.destination}${empty}/:path`,
+      },
+      { source: root, destination: `${tenant.destination}${empty}` },
     ]
   }
 
   const rewrites: Rewrite[] = [
-    { source: '/', destination: `/${config.defaultLocale}` },
+    { source: root, destination: `${tenant.destination}/${config.defaultLocale}` },
     {
-      source: `/:path((?!${excluded(config, options)}).+)`,
-      destination: `/${config.defaultLocale}/:path`,
+      source: `${tenant.source}/:path((?!${inside}).+)`,
+      destination: `${tenant.destination}/${config.defaultLocale}/:path`,
     },
   ]
 
   if (empty !== '') {
     rewrites.push({
-      source: `/${localeParam(config)}/:path*`,
-      destination: `/:locale${empty}/:path*`,
+      source: `${tenant.source}/${localeParam(config)}/:path*`,
+      destination: `${tenant.destination}/:locale${empty}/:path*`,
     })
   }
 
@@ -293,14 +467,36 @@ export const stylesheetHeaders = (config: NormalizedConfig): Header[] =>
   }))
 
 /**
- * A `headers` source matching every page: any path that does not start with
+ * `headers` sources matching every page: any path that does not start with
  * what the locale rewrite leaves alone for a route's sake — `_next`, `api`,
  * `.well-known`, `exclude`, what the plugin found in the app — and whose
  * last segment has no extension. A path starting with a locale is one, and
  * so is the root; the extension is what rules out a stylesheet's files.
+ *
+ * With a tenant, a preview host has pages of another shape — the tenant,
+ * whose hostname has dots, then the same as above — so it gets a source of
+ * its own, and each says which hosts it is for.
  */
-const pageSource = (config: NormalizedConfig, options: RewriteOptions): string =>
-  `/:path((?!${excluded(config, options, true)})(?:[^/]*/)*[^/.]*)`
+const pageSources = (
+  config: NormalizedConfig,
+  options: RewriteOptions
+): Array<Pick<Header, 'source' | 'has' | 'missing'>> => {
+  const page = '(?:[^/]*/)*[^/.]*'
+  if (!config.tenant) {
+    return [{ source: `/:path((?!${excluded(config, options, 'outside', true)})${page})` }]
+  }
+  const preview = previewHost(config)
+  const own = {
+    source: `/:path((?!${excluded(config, options, 'public', true)})${page})`,
+    ...(preview.length > 0 ? { missing: preview } : {}),
+  }
+  if (preview.length === 0) return [own]
+  // Not as a page: a hostname has dots, so the extension cannot tell a
+  // stylesheet from a tenant there, and the stylesheets have to be named.
+  const outside = excluded(config, options, 'outside')
+  const inside = excluded(config, options, 'inside', true)
+  return [own, { source: `/:path((?!${outside})[^/]+(?:/(?!${inside})${page})?)`, has: preview }]
+}
 
 /**
  * Headers a browser sends only once a page has asked for them with
@@ -340,7 +536,10 @@ export const stylesheetPreloadHeaders = (
   const value = preloaded
     .map((sheet) => `<${sheet.href}>; rel=preload; as=style`)
     .join(', ')
-  return [{ source: pageSource(config, options), headers: [{ key: 'Link', value }] }]
+  return pageSources(config, options).map((pages) => ({
+    ...pages,
+    headers: [{ key: 'Link', value }],
+  }))
 }
 
 export interface ClientHintOptions extends RewriteOptions {
@@ -380,15 +579,11 @@ export const clientHintHeaders = (
   if (all.length === 0) return []
 
   const critical = options.critical ? inPath : []
-  return [
-    {
-      source: pageSource(config, options),
-      headers: [
-        { key: 'Accept-CH', value: all.sort().join(', ') },
-        ...(critical.length > 0 ? [{ key: 'Critical-CH', value: critical.sort().join(', ') }] : []),
-      ],
-    },
+  const headers = [
+    { key: 'Accept-CH', value: all.sort().join(', ') },
+    ...(critical.length > 0 ? [{ key: 'Critical-CH', value: critical.sort().join(', ') }] : []),
   ]
+  return pageSources(config, options).map((pages) => ({ ...pages, headers }))
 }
 
 /** The whole chain, in the order it has to run. */
@@ -397,6 +592,7 @@ export const indicatorsRewrites = (
   options: RewriteOptions = {}
 ): Rewrite[] => [
   ...stylesheetRewrites(config),
+  ...tenantRewrites(config, options),
   ...localeRewrites(config, options),
   ...indicatorRewrites(config, 'prefs', options),
   ...indicatorRewrites(config, 'flags', options),
@@ -444,7 +640,12 @@ export const hardFlagRewrites = (
 
   // A name that is also a path left alone — a file in `public/`, an
   // excluded route — could not be quarantined without breaking that path.
-  const reserved = new Set([...config.exclude, ...(options.exclude ?? [])])
+  // With a tenant, only what is left alone after it: nothing served without
+  // one ever reaches a hard segment.
+  const reserved = new Set([
+    ...config.exclude,
+    ...((config.tenant ? options.underTenant?.exclude : options.exclude) ?? []),
+  ])
   for (const flag of hardFlags) {
     if (reserved.has(flag.key)) {
       throw new Error(
@@ -474,7 +675,7 @@ export const hardFlagRewrites = (
   // a whole destination compiles to nothing for the root. The root comes
   // second, since its result would match the path step.
   if (base.source === '') {
-    const guarded = `/:path((?!${excluded(config, options)}).+)`
+    const guarded = `/:path((?!${excluded(config, options, 'outside')}).+)`
     const inject = [...hardFlags].reverse().flatMap((flag): Rewrite[] => [
       { source: guarded, has: has(flag), destination: `/${flag.key}/:path` },
       { source: '/', has: has(flag), destination: `/${flag.key}` },
@@ -522,6 +723,10 @@ export const hardFlagRewrites = (
  * detection, which is the site root's job and not something to cache. The
  * root itself is left to the proxy either way; without one, the rewrites
  * serve the default locale there.
+ *
+ * Redirects see the public path, which with a tenant has one shape on a
+ * tenant's own domain and another on a preview host, where the tenant comes
+ * first: each shape gets its own, conditioned on the host.
  */
 export const indicatorsRedirects = (
   config: NormalizedConfig,
@@ -530,18 +735,46 @@ export const indicatorsRedirects = (
   const { defaultLocale } = config
   if (defaultLocale === undefined) return []
 
-  if (config.localePrefix === 'always') {
+  const preview = previewHost(config)
+  const shapes: Array<{
+    tenant: { source: string; destination: string }
+    where: Where
+    condition: Pick<Redirect, 'has' | 'missing'>
+  }> = [
+    {
+      tenant: { source: '', destination: '' },
+      where: config.tenant ? 'public' : 'outside',
+      condition: config.tenant && preview.length > 0 ? { missing: preview } : {},
+    },
+    ...(config.tenant && preview.length > 0
+      ? [{ tenant: tenantPath(config, options), where: 'inside' as const, condition: { has: preview } }]
+      : []),
+  ]
+
+  return shapes.flatMap(({ tenant, where, condition }): Redirect[] => {
+    if (config.localePrefix === 'always') {
+      return [
+        {
+          source: `${tenant.source}/:path((?!${excluded(config, options, where)}).+)`,
+          ...condition,
+          destination: `${tenant.destination}/${defaultLocale}/:path`,
+          permanent: false,
+        },
+      ]
+    }
     return [
       {
-        source: `/:path((?!${excluded(config, options)}).+)`,
-        destination: `/${defaultLocale}/:path`,
-        permanent: false,
+        source: `${tenant.source}/${defaultLocale}`,
+        ...condition,
+        destination: tenant.destination || '/',
+        permanent: true,
+      },
+      {
+        source: `${tenant.source}/${defaultLocale}/:path*`,
+        ...condition,
+        destination: `${tenant.destination}/:path*`,
+        permanent: true,
       },
     ]
-  }
-
-  return [
-    { source: `/${defaultLocale}`, destination: '/', permanent: true },
-    { source: `/${defaultLocale}/:path*`, destination: '/:path*', permanent: true },
-  ]
+  })
 }

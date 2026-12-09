@@ -5,7 +5,7 @@ Locale-aware paths without React, for server code.
 ## `href`
 
 ```ts
-indicators.href(href: Href, locale: Locale): Href
+indicators.href(href: Href, locale: Locale, params?: Params): Href
 ```
 
 What [`Link`](/functions/createNavigation) does to an href, minus the mount:
@@ -16,6 +16,14 @@ anything that is not an app-relative path is left alone.
 indicators.href('/login', 'fr')   // '/fr/login'
 indicators.href('/login', 'en')   // '/login', with the default as-needed
 redirect(indicators.href('/login', locale))
+```
+
+With a [tenant](/overview/tenants), pass the page's params as well. On a
+preview host, where the tenant is in the path, the href then carries it:
+
+```ts
+indicators.href('/login', 'fr', { tenant: '~acme.org' })   // '/acme.org/fr/login'
+indicators.href('/login', 'fr', { tenant: 'acme.org' })    // '/fr/login'
 ```
 
 For the mount as well, pass the result through `createHref` from

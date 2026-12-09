@@ -17,6 +17,7 @@ import {
   indicatorsRewrites,
   stylesheetHeaders,
   stylesheetPreloadHeaders,
+  type Exclusions,
   type Rewrite,
   type RewriteOptions,
 } from './routes.ts'
@@ -179,32 +180,11 @@ const entriesOf = (dir: string): Array<{ name: string; directory: boolean }> => 
   }
 }
 
-/**
- * Paths a look at the app says must never be rewritten.
- *
- * Everything in `public/` is served at its own name, and so is a metadata
- * file at the top of `app/`. When the routes live under a segment, so is
- * every directory at the top of `app/` that is not one: an `api/`
- * directory, a health check. Without a segment those directories are the
- * routes themselves, so they are left in. A route group or a parallel slot
- * could hold anything, so those are left to the config's `exclude`.
- */
-export const detectExclusions = (
-  root: string,
-  /** Whether the routes sit under an indicator segment. */
-  underSegment = true
-): Required<RewriteOptions> => {
+/** The routes and metadata files at the top of a route directory, outside its segments. */
+const routesIn = (dir: string, underSegment: boolean): Required<Exclusions> => {
   const exclude: string[] = []
   const excludeStems: string[] = []
-
-  for (const entry of entriesOf(path.join(root, 'public'))) {
-    exclude.push(entry.name)
-  }
-
-  const appDir = [path.join(root, 'app'), path.join(root, 'src', 'app')].find(
-    (candidate) => entriesOf(candidate).length > 0
-  )
-  for (const entry of entriesOf(appDir ?? '')) {
+  for (const entry of entriesOf(dir)) {
     if (entry.name.startsWith('[') || entry.name.startsWith('(') || entry.name.startsWith('@')) {
       continue
     }
@@ -219,8 +199,52 @@ export const detectExclusions = (
     if (CONVENTION_FILES.has(base)) continue
     if (METADATA_STEMS.includes(base)) excludeStems.push(base)
   }
+  return { exclude, excludeStems }
+}
 
-  return { exclude: [...new Set(exclude)], excludeStems: [...new Set(excludeStems)] }
+/**
+ * Paths a look at the app says must never be rewritten.
+ *
+ * Everything in `public/` is served at its own name, and so is a metadata
+ * file at the top of `app/`. When the routes live under a segment, so is
+ * every directory at the top of `app/` that is not one: an `api/`
+ * directory, a health check. Without a segment those directories are the
+ * routes themselves, so they are left in. A route group or a parallel slot
+ * could hold anything, so those are left to the config's `exclude`.
+ *
+ * With a tenant, all of that is served without one, and the same look at
+ * `app/[tenant]/` finds what is served under the tenant but without a
+ * locale, in `underTenant`.
+ */
+export const detectExclusions = (
+  root: string,
+  /** Whether the routes sit under a segment. */
+  underSegment = true,
+  /** Whether the first segment is the tenant, and the routes under it sit under another. */
+  tenant?: { underSegment: boolean }
+): Required<Exclusions> & Pick<RewriteOptions, 'underTenant'> => {
+  const exclude: string[] = []
+
+  for (const entry of entriesOf(path.join(root, 'public'))) {
+    exclude.push(entry.name)
+  }
+
+  const appDir = [path.join(root, 'app'), path.join(root, 'src', 'app')].find(
+    (candidate) => entriesOf(candidate).length > 0
+  )
+  const top = routesIn(appDir ?? '', underSegment)
+  exclude.push(...top.exclude)
+  const found = { exclude: [...new Set(exclude)], excludeStems: [...new Set(top.excludeStems)] }
+  if (!tenant) return found
+
+  const inner = routesIn(appDir ? path.join(appDir, '[tenant]') : '', tenant.underSegment)
+  return {
+    ...found,
+    underTenant: {
+      exclude: [...new Set(inner.exclude)],
+      excludeStems: [...new Set(inner.excludeStems)],
+    },
+  }
 }
 
 /**
@@ -250,9 +274,9 @@ const call = async <T>(value: (() => T | Promise<T>) | undefined): Promise<T | u
   value ? await value() : undefined
 
 /**
- * Add the rewrites and redirects that put the locale, preferences and flags
- * into the path, the headers that serve the stylesheet indicators, and the
- * one that asks for the client hints they read.
+ * Add the rewrites and redirects that put the tenant, locale, preferences and
+ * flags into the path, the headers that serve the stylesheet indicators, and
+ * the one that asks for the client hints they read.
  *
  * ```ts
  * // next.config.ts
@@ -276,10 +300,15 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
   options: PluginOptions = {}
 ): NextConfig => {
   const root = options.root ?? callerDirectory() ?? process.cwd()
+  const { segments, tenant } = indicators.config
   const detected: RewriteOptions =
     options.detectExclusions === false
       ? {}
-      : detectExclusions(root, indicators.config.segments.length > 0)
+      : detectExclusions(
+          root,
+          segments.length > 0,
+          tenant ? { underSegment: segments.length > 1 } : undefined
+        )
   const hardFlags = normalizeHardFlags(options.hardFlags, indicators.config)
   const hard = hardFlagRewrites(indicators.config, hardFlags, detected)
   if (options.detectExclusions !== false) reportMissingStylesheets(root, indicators.config)

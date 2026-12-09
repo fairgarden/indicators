@@ -82,8 +82,11 @@ With `detectExclusions` on, the plugin reads `public/` and the top of `app/`
 (or `src/app/`) and keeps the paths it finds there out of the locale
 rewrite: static files, top-level routes such as `api/`, and the metadata
 files Next serves under another extension. See
-[Rewrites](/overview/rewrites) for the list. Set it to `false` to name every
-excluded path in the config's `exclude` instead.
+[Rewrites](/overview/rewrites) for the list. With a
+[tenant](/overview/tenants), those are served without one, and it also reads
+the top of `app/[tenant]/` for what is served under the tenant without a
+locale. Set it to `false` to name every excluded path in the config's
+`exclude` (and `tenant.exclude`) instead.
 
 ## Why a separate entry point
 

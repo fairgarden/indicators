@@ -43,6 +43,10 @@ A segment with nothing in it is `-`. The pairs in a segment are sorted by
 key, which is what makes the path a stable cache key — see
 [Paths](/overview/paths).
 
+An app that serves many sites, one per domain, puts a fourth segment in
+front: `[tenant]`, the site's hostname, taken from the host or, on a
+preview, from the path. See [Tenants](/overview/tenants).
+
 A tree need not have all three. `segments: ['locale']` gives
 `app/[locale]/…`, for a site whose pages are too heavy to copy per
 preference; its preferences are then expressed through

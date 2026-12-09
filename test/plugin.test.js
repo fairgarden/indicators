@@ -261,3 +261,58 @@ test('adds no redirects or locale rewrites for a site in one language', async ()
   assert.equal(rewrites.beforeFiles.length, 2 + 3)
   assert.equal(rewrites.fallback.length, 2)
 })
+
+// ---- tenants -----------------------------------------------------------------
+
+const tenantFixture = () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'indicators-'))
+  const touch = (file) => {
+    mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+    writeFileSync(path.join(root, file), '')
+  }
+  touch('public/logo.svg')
+  touch('app/[tenant]/[locale]/[prefs]/[flags]/login/page.tsx')
+  touch('app/api/[tenant]/orders/route.ts')
+  touch('app/[tenant]/feed/route.ts')
+  touch('app/[tenant]/layout.tsx')
+  touch('app/[tenant]/opengraph-image.tsx')
+  touch('app/health/route.ts')
+  touch('app/page.tsx')
+  touch('app/robots.ts')
+  return root
+}
+
+test('finds what is served without a tenant, and what under it without a locale', () => {
+  assert.deepEqual(detectExclusions(tenantFixture(), true, { underSegment: true }), {
+    exclude: ['logo.svg', 'api', 'health'],
+    excludeStems: ['robots'],
+    underTenant: { exclude: ['feed'], excludeStems: ['opengraph-image'] },
+  })
+  // the tenant alone: what is under it is the routes
+  assert.deepEqual(detectExclusions(tenantFixture(), true, { underSegment: false }).underTenant, {
+    exclude: [],
+    excludeStems: ['opengraph-image'],
+  })
+})
+
+test('serves public/ without a tenant and the app\'s routes under one', async () => {
+  const site = createIndicators({ tenant: true, locales: ['en', 'fr'], defaultLocale: 'en' })
+  const config = withFairGardenIndicators({}, site, { root: tenantFixture() })
+  const { beforeFiles } = await config.rewrites()
+  // the tenant steps, then the locale steps
+  assert.equal(beforeFiles.length, 7 + 3)
+  const fromPath = beforeFiles[2]
+  const fromHost = beforeFiles[4]
+  assert.deepEqual(fromPath.has, [{ type: 'host', value: `(?:${site.config.tenant.previewPattern})` }])
+  assert.deepEqual(fromHost.missing, fromPath.has)
+  assert.deepEqual(fromHost.has, [{ type: 'host', value: '(?<tenant>.+)' }])
+  assert.match(fromHost.source, /logo\\\.svg\(\?:\/\|\$\)/)
+  assert.match(fromHost.source, /health\(\?:\/\|\$\)/)
+  assert.doesNotMatch(fromHost.source, /feed/)
+  const localize = beforeFiles[8]
+  assert.match(localize.source, /^\/:tenant\(/)
+  assert.match(localize.source, /feed\(\?:\/\|\$\)/)
+  assert.match(localize.source, /opengraph\\-image\(/)
+  // on either kind of host
+  assert.equal((await config.redirects()).length, 4)
+})
