@@ -282,3 +282,11 @@ test('prerenders the single tenant, and reads it like any other', async () => {
   // its links never carry it: it is never in the path
   assert.equal(site.href('/login', 'en', { tenant: 'host~acme.org' }), '/login')
 })
+
+test('a translated folder’s layout renders its own locale, and a 404 in any other', async () => {
+  const translating = createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en', pagesTranslated: ['fr'] })
+  const layout = translating.translated('fr')
+  assert.equal(await layout({ children: 'page', params: Promise.resolve({ locale: 'fr' }) }), 'page')
+  await assert.rejects(layout({ children: 'page', params: { locale: 'en' } }), isNotFound)
+  assert.throws(() => translating.translated('en'), /"en" is not in pagesTranslated/)
+})

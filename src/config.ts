@@ -172,10 +172,47 @@ export interface IndicatorsConfig {
   /**
    * A cookie remembering a locale the user chose. The proxy reads it at the
    * site root before `Accept-Language`; a `Link` with a `locale` prop and
-   * `useSetLocale` write it. Never consulted anywhere else: a public URL
-   * always means one locale. Defaults to `locale`; `false` for none.
+   * `useSetLocale` write it. Consulted nowhere else, so a public URL always
+   * means one locale, unless `followLocaleCookie` says to follow it on every
+   * page. Defaults to `locale`; `false` for none.
    */
   localeCookie?: string | false
+  /**
+   * Follow the locale cookie on every page, not only the root: a page someone
+   * arrives at from outside the site, in another locale than the one they
+   * chose, redirects to that one's. A link shared in English opens in French
+   * for someone who chose French.
+   *
+   * A choice is a stronger signal than `Accept-Language`, which only ever
+   * decides the root: elsewhere a browser's language is worth a suggestion,
+   * such as a banner offering the page in it, and following that suggestion
+   * is a choice. Only page loads from outside redirect (`Sec-Fetch-Dest`
+   * `document`, `Sec-Fetch-Site` not `same-origin`): a link on the site goes
+   * where it points, even opened in a new tab or before it could write the
+   * cookie, and the router's requests are left alone. Browsers send neither
+   * header to a plain-`http` host other than `localhost`, where the cookie is
+   * never followed. Defaults to false.
+   */
+  followLocaleCookie?: boolean
+  /**
+   * Locales whose pages may have a translation of their own, apart from the
+   * shared pages under `[locale]`: a folder named after the locale, directly
+   * below the last indicator segment, holds the pages translated into it. A
+   * `(translated)` route group around the folders keeps them apart from the
+   * app's routes, and adds nothing to the URL.
+   *
+   *     app/[locale]/overview/page.mdx                   every locale, in the default's language
+   *     app/[locale]/(translated)/fr/overview/page.mdx   French
+   *
+   * `/fr/overview` is served the French page, and `/fr/guides`, which has
+   * none, the shared one. A page with a translation is found by the first
+   * routing pass; one without takes a second, in Next's `fallback`, so only
+   * the locales listed here pay for it. The default locale's pages are the
+   * shared ones, so it is never listed and never looks. `/fr/fr/overview`
+   * redirects to `/fr/overview`, and another locale cannot reach the French
+   * folder. Off by default.
+   */
+  pagesTranslated?: readonly string[]
   /** Choices the user has made, read from cookies unless told otherwise. */
   prefs?: Definitions
   /** Facts about the request, read from headers unless told otherwise. */
@@ -282,6 +319,10 @@ export interface NormalizedConfig {
   defaultLocale: string | undefined
   localePrefix: 'as-needed' | 'always'
   localeCookie: string | undefined
+  /** Whether every page redirects to the locale in the cookie, not only the root. */
+  followLocaleCookie: boolean
+  /** Locales with a folder of translated pages; never the default. Empty by default. */
+  pagesTranslated: string[]
   /** Sorted by key, which is the order they take in the path. */
   prefs: NormalizedIndicator[]
   /** Sorted by key, which is the order they take in the path. */
@@ -686,6 +727,12 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
   if (localeCookie !== undefined && (typeof localeCookie !== 'string' || localeCookie === '')) {
     throw new Error('localeCookie must be a cookie name, or false.')
   }
+  if (config.followLocaleCookie !== undefined && typeof config.followLocaleCookie !== 'boolean') {
+    throw new Error('followLocaleCookie must be true or false.')
+  }
+  if (config.followLocaleCookie && localeCookie === undefined) {
+    throw new Error('followLocaleCookie follows the locale cookie, and there is none: give localeCookie a name, and locales.')
+  }
 
   const wanted = [
     ...(config.segments ?? [
@@ -713,6 +760,22 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
     throw new Error('segments has a tenant segment, but tenant is not given.')
   }
   const segments: Segment[] = SEGMENTS.filter((segment) => wanted.includes(segment))
+
+  const pagesTranslated = list('pagesTranslated', config.pagesTranslated)
+  for (const locale of pagesTranslated) {
+    if (!locales.includes(locale)) {
+      throw new Error(`pagesTranslated lists ${JSON.stringify(locale)}, which is not one of the locales.`)
+    }
+    if (locale === config.defaultLocale) {
+      throw new Error(
+        `pagesTranslated lists the default locale, ${JSON.stringify(locale)}: its pages are the shared ones, ` +
+          'which the other locales fall back to.'
+      )
+    }
+  }
+  if (new Set(pagesTranslated).size !== pagesTranslated.length) {
+    throw new Error('pagesTranslated lists the same locale twice.')
+  }
 
   const prefs = normalizeIndicators('prefs', config.prefs)
   const flags = normalizeIndicators('flags', config.flags)
@@ -774,6 +837,8 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
     defaultLocale: config.defaultLocale,
     localePrefix: config.localePrefix ?? 'as-needed',
     localeCookie,
+    followLocaleCookie: config.followLocaleCookie ?? false,
+    pagesTranslated,
     prefs: prefs.segment,
     flags: flags.segment,
     stylesheets,

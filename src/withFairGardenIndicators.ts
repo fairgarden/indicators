@@ -17,6 +17,7 @@ import {
   hardFlagRewrites,
   indicatorsRedirects,
   indicatorsRewrites,
+  translatedPageRewrites,
   stylesheetHeaders,
   stylesheetPreloadHeaders,
   type Exclusions,
@@ -210,6 +211,35 @@ const routeFiles = (
   })
 
 const SOURCE = /\.(?:[cm]?[jt]sx?|mdx)$/
+
+/**
+ * Say so when a folder named after a locale sits where translated pages go,
+ * straight below the tree's segments, and `pagesTranslated` does not list
+ * that locale: it is then an ordinary route, served in every locale under a
+ * path that names the locale, `/de/fr/overview`.
+ */
+const reportTranslationFolders = (root: string, config: NormalizedConfig): void => {
+  const appDir = appDirOf(root)
+  if (!appDir || !config.segments.includes('locale')) return
+  const tree = config.segments.map((segment) => `[${segment}]`)
+  const found = new Map<string, string>()
+  for (const { file, segments } of routeFiles(appDir, (name) => /^(?:page|route)\./.test(name) && SOURCE.test(name))) {
+    if (segments.length <= tree.length || tree.some((segment, at) => segments[at] !== segment)) continue
+    const folder = segments[tree.length]
+    if (!config.locales.includes(folder) || config.pagesTranslated.includes(folder) || found.has(folder)) continue
+    found.set(folder, path.relative(root, path.dirname(file)))
+  }
+  if (found.size === 0) return
+  reportOnce(
+    '__FG_INDICATORS_TRANSLATIONS_REPORTED',
+    root,
+    `These folders are named after a locale, where translated pages go, but pagesTranslated does not list it, ` +
+      `so they are ordinary routes in every locale:\n${[...found]
+        .map(([locale, dir]) => `  - ${locale}: ${dir}`)
+        .join('\n')}\n` +
+      'List the locale in pagesTranslated, or rename the folder. The default locale is never listed: its pages are the shared ones.\n'
+  )
+}
 
 /**
  * Say so when a route beside the tree loses a path to the hard flags. In a
@@ -654,7 +684,9 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
         )
   const hardFlags = normalizeHardFlags(options.hardFlags, indicators.config)
   const hard = hardFlagRewrites(indicators.config, hardFlags, detected)
+  const translated = translatedPageRewrites(indicators.config, hardFlags, detected)
   if (options.detectExclusions !== false) {
+    reportTranslationFolders(root, indicators.config)
     reportMissingStylesheets(root, indicators.config)
     reportSegmentMetadata(root, indicators.config)
     reportStrayRoutes(root, indicators.config, hardFlags)
@@ -662,8 +694,25 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
   }
   const clientHints = options.clientHints ?? true
 
+  // Next's router predicts a page's route tree from the URLs it has seen,
+  // segment for segment. A tree that is the locale alone, with the default
+  // locale out of its URLs, teaches it a wrong rule: `/fr` is the home page
+  // with `[locale]` = `fr`, so `/guides` would be the home page with
+  // `[locale]` = `guides`, and the prefetch for that 404s. With more
+  // segments, or every locale in the URL, no URL teaches a wrong rule.
+  const unpredictable =
+    segments.length === 1 && segments[0] === 'locale' && indicators.config.localePrefix === 'as-needed'
+
   return {
     ...nextConfig,
+    ...(unpredictable
+      ? {
+          experimental: {
+            ...nextConfig.experimental,
+            optimisticRouting: nextConfig.experimental?.optimisticRouting ?? false,
+          },
+        }
+      : {}),
     headers: async () =>
       [
         // Ahead of the app's own, so a `Link` or `Accept-CH` it sets on a
@@ -697,10 +746,15 @@ export const withFairGardenIndicators = <C extends IndicatorsConfig>(
         beforeFiles: [
           ...own.beforeFiles,
           ...indicatorsRewrites(indicators.config, detected),
+          // A translation folder named in the public path is pushed off its
+          // place before the hard flags see the path, and the folder goes in
+          // after their segments.
+          ...translated.quarantine,
           ...hard.beforeFiles,
+          ...translated.inject,
         ],
         afterFiles: [...own.afterFiles.slice(0, split), ...hard.afterFiles, ...after],
-        fallback: [...own.fallback, ...hard.fallback],
+        fallback: [...own.fallback, ...translated.fallback(hard.fallback)],
       }
     },
     redirects: async () => [

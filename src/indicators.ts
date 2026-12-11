@@ -193,6 +193,24 @@ export interface Indicators<C extends IndicatorsConfig> {
   layout: (render: Render<Resolved<C>>) => (props: LayoutProps) => Promise<ReactNode>
   page: (render: PageRender<Resolved<C>>) => (props: PageProps) => Promise<ReactNode>
 
+  /**
+   * The layout of a translated folder, `(translated)/fr/layout.tsx`: its
+   * pages in their own locale, and a 404 in any other.
+   *
+   * The folder sits under `[locale]`, so the layouts above prerender it in
+   * every locale, and a static folder cannot narrow its parent's params.
+   * The copies in other locales are out of reach, but each would cost a
+   * full render at build time; with this, each is a not-found page instead.
+   *
+   * ```tsx
+   * // app/[locale]/(translated)/fr/layout.tsx
+   * export default indicators.translated('fr')
+   * ```
+   */
+  translated: (
+    locale: Locale<C>
+  ) => (props: { children: ReactNode; params: ParamsInput }) => Promise<ReactNode>
+
   /** The stylesheets a layout has to link to, one per indicator expressed that way. */
   stylesheets: () => Stylesheet[]
 
@@ -404,6 +422,19 @@ export const createIndicators = <const C extends IndicatorsConfig>(
         const resolved = await resolveParams(params)
         return render({ params: resolved, searchParams, ...(await read(resolved)) })
       },
+
+    translated: (locale) => {
+      if (!normalized.pagesTranslated.includes(locale)) {
+        throw new Error(
+          `indicators.translated(${JSON.stringify(locale)}): ${JSON.stringify(locale)} is not in pagesTranslated, so no rewrite reaches its folder.`
+        )
+      }
+      return async ({ children, params }) => {
+        const { locale: current } = await resolveParams(params)
+        if (current !== locale) return notFound()
+        return children
+      }
+    },
 
     stylesheets: () =>
       normalized.stylesheets.map(({ key, kind, href, global }) => ({ key, kind, href, global })),

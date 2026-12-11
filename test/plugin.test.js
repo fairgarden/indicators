@@ -482,3 +482,20 @@ test('takes every route under [tenant] for the tree when the tenant is the only 
   assert.doesNotMatch(report, /\[tenant\]/)
   assert.match(report, /app\/x\/\[\.\.\.y\]\/route\.ts/)
 })
+
+test('turns off route prediction where a URL would teach the router a wrong rule', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'indicators-'))
+  const make = (config) => createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en', ...config })
+  // The locale alone, the default out of its URLs: `/fr` would teach that
+  // any first segment is a locale, `/guides` included.
+  const localeOnly = make({ segments: ['locale'] })
+  assert.equal(withFairGardenIndicators({}, localeOnly, { root }).experimental.optimisticRouting, false)
+  // The app's own choice stands, and its other experiments are kept.
+  assert.deepEqual(
+    withFairGardenIndicators({ experimental: { optimisticRouting: true, cssChunking: true } }, localeOnly, { root }).experimental,
+    { optimisticRouting: true, cssChunking: true }
+  )
+  // Every locale in the URL, or segments the URL does not have: nothing to learn wrong.
+  assert.equal(withFairGardenIndicators({}, make({ segments: ['locale'], localePrefix: 'always' }), { root }).experimental, undefined)
+  assert.equal(withFairGardenIndicators({}, make({}), { root }).experimental, undefined)
+})

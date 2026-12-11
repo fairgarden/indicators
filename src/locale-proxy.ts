@@ -99,6 +99,20 @@ export const createLocaleProxy = (
     const found = mounts.find(([mount]) => pathname === (mount || '/'))
     if (!found) return NextResponse.next()
 
+    // Negotiation is for a visitor arriving at the root: a document. The
+    // router's own requests, prefetches and navigations, follow a link the
+    // app made, and an app's link to the root means the default locale:
+    // `Link` puts any other in the path. Redirecting one hands the router
+    // another page's tree: a prefetch of the English home page, sent to `/fr`
+    // by a French cookie, asked `/fr` for the English home's segment and got
+    // a 404. Next takes its own headers off the request before a proxy sees
+    // it, but the browser says what a request is for: `Sec-Fetch-Dest` is
+    // `document` for a page and `empty` for a fetch. A client that sends none,
+    // `curl` or a crawler, is negotiated with as a visitor.
+    const destination = request.headers.get('sec-fetch-dest')
+    if (destination !== null && destination !== 'document' && destination !== 'iframe') {
+      return NextResponse.next()
+    }
     const [mount, app] = found
     const { config } = app
 

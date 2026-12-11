@@ -155,7 +155,9 @@ const segmentPath = (
   options: RewriteOptions,
   patterns: Partial<Record<'prefs' | 'flags', string>> = {},
   /** Off for a source that something else anchors, such as the marker a cleanup looks for. */
-  anchored = true
+  anchored = true,
+  /** The locales the locale segment may hold: all of them, or fewer, as `pagesTranslated` needs. */
+  locales: readonly string[] = config.locales
 ): { source: string; destination: string } => {
   const tenant = tenantPath(config)
   let source = tenant.source
@@ -164,7 +166,7 @@ const segmentPath = (
   for (const segment of config.segments) {
     if (segment === 'tenant') continue
     if (segment === 'locale') {
-      source += `/${localeParam(config)}`
+      source += `/:locale(${alternation(locales)})`
       destination += '/:locale'
     } else {
       const anchor = first && anchored ? `(?!${excluded(config, options, 'inside')})` : ''
@@ -806,6 +808,92 @@ export const hardFlagRewrites = (
   return { beforeFiles: [quarantine, ...inject], afterFiles, fallback }
 }
 
+export interface TranslatedPageRewrites {
+  /**
+   * In `beforeFiles`, before the hard flags': a public path whose segment
+   * after the locale names a translation folder gets an empty segment in
+   * front of it, where it matches nothing, so `/de/fr/overview` cannot serve
+   * the French page in German.
+   */
+  quarantine: Rewrite[]
+  /**
+   * In `beforeFiles`, after the hard flags' own: for a locale that has
+   * translated pages, its folder goes in after the last indicator segment
+   * and any hard segments, `/fr/-/-/beta/fr/login`.
+   */
+  inject: Rewrite[]
+  /**
+   * The `fallback` rewrites, given the hard flags' strips (last flag first):
+   * the folder comes off, then for each flag its segment comes off and the
+   * folder goes back, the folder comes off again, and the flag's own strip
+   * serves the other locales. A French beta user asking for `/login` is so
+   * served the first of beta in French, beta, French, and the shared page.
+   */
+  fallback: (hardFallback: Rewrite[]) => Rewrite[]
+}
+
+/**
+ * The rewrites for `pagesTranslated` — see `IndicatorsConfig.pagesTranslated`.
+ *
+ * A translated page sits in a folder named after its locale, below the
+ * locale segment: its internal path names the locale twice,
+ * `/fr/-/-/fr/overview`. Every request in a listed locale gets the folder,
+ * and the folder comes off in `fallback`, which Next applies only once no
+ * route matched: a page without a translation takes that second pass, a
+ * page with one does not, and the locales not listed, the default among
+ * them, never get the folder at all. The folder has to name the locale it is
+ * in, so each listed locale has its own strip.
+ */
+export const translatedPageRewrites = (
+  config: NormalizedConfig,
+  hardFlags: NormalizedHardFlag[] = [],
+  options: RewriteOptions = {}
+): TranslatedPageRewrites => {
+  const translated = config.pagesTranslated
+  if (translated.length === 0) return { quarantine: [], inject: [], fallback: (hard) => hard }
+
+  // The hard segments, each there or not: `:h0(beta)?` in a source, `:h0*`
+  // in a destination, as `hardFlagRewrites` has them.
+  const optional = (flags: NormalizedHardFlag[]) => ({
+    source: flags.map((flag, at) => `/:h${at}(${escapeRegExp(flag.key)})?`).join(''),
+    destination: flags.map((_, at) => `/:h${at}*`).join(''),
+  })
+  const hard = optional(hardFlags)
+
+  const base = segmentPath(config, options)
+  const quarantine: Rewrite = {
+    source: `${base.source}/:translated(${alternation(translated)})/:path*`,
+    destination: `${base.destination}/${EMPTY_SEGMENT}/:translated/:path*`,
+  }
+
+  const into = segmentPath(config, options, {}, true, translated)
+  const inject: Rewrite = {
+    source: `${into.source}${hard.source}/:path*`,
+    destination: `${into.destination}${hard.destination}/:locale/:path*`,
+  }
+
+  const bases = translated.map((locale) => ({ locale, base: segmentPath(config, options, {}, true, [locale]) }))
+  const stripFolder: Rewrite[] = bases.map(({ locale, base: one }) => ({
+    source: `${one.source}${hard.source}/${locale}/:path*`,
+    destination: `${one.destination}${hard.destination}/:path*`,
+  }))
+
+  const fallback = (hardFallback: Rewrite[]): Rewrite[] => [
+    ...stripFolder,
+    // `hardFallback` strips the last flag first; so does this.
+    ...[...hardFlags].reverse().flatMap((flag, at): Rewrite[] => {
+      const before = optional(hardFlags.slice(0, hardFlags.indexOf(flag)))
+      const restore = bases.map(({ locale, base: one }) => ({
+        source: `${one.source}${before.source}/${flag.key}/:path*`,
+        destination: `${one.destination}${before.destination}/${locale}/:path*`,
+      }))
+      return [...restore, ...stripFolder, hardFallback[at]]
+    }),
+  ]
+
+  return { quarantine: [quarantine], inject: [inject], fallback }
+}
+
 /**
  * Canonical URLs for the default locale.
  *
@@ -843,7 +931,92 @@ export const indicatorsRedirects = (
       : []),
   ]
 
-  return shapes.flatMap(({ tenant, where, condition }): Redirect[] => {
+  // A translated page's folder named in the public path: `/fr/fr/overview`
+  // is `/fr/overview`, whatever `localePrefix` says.
+  const translated = shapes.flatMap(({ tenant, condition }): Redirect[] =>
+    config.pagesTranslated.flatMap((locale): Redirect[] => [
+      {
+        source: `${tenant.source}/${locale}/${locale}`,
+        ...condition,
+        destination: `${tenant.destination}/${locale}`,
+        permanent: true,
+      },
+      {
+        source: `${tenant.source}/${locale}/${locale}/:path*`,
+        ...condition,
+        destination: `${tenant.destination}/${locale}/:path*`,
+        permanent: true,
+      },
+    ])
+  )
+
+  // The locale the user chose, followed on every page they arrive at from
+  // outside the site: a shared link, a bookmark, an address typed in. A page
+  // load the site's own pages started goes where its link points, as the
+  // router's requests do: a link into another locale may be followed before
+  // it can write the cookie, from a new tab, before hydration or without
+  // scripts, and redirecting it back would leave the reader no way out.
+  const cookie = config.followLocaleCookie ? config.localeCookie : undefined
+  const asNeeded = config.localePrefix === 'as-needed'
+  const followed = cookie
+    ? shapes.flatMap(({ tenant, where, condition }) =>
+        config.locales.flatMap((locale): Redirect[] => {
+          const when = {
+            has: [
+              ...(condition.has ?? []),
+              { type: 'cookie' as const, key: cookie, value: escapeRegExp(locale) },
+              { type: 'header' as const, key: 'sec-fetch-dest', value: '(?:document|iframe)' },
+            ],
+            missing: [
+              ...(condition.missing ?? []),
+              { type: 'header' as const, key: 'sec-fetch-site', value: 'same-origin' },
+            ],
+          }
+          // Its pages' prefix: none for the default, as needed.
+          const prefix = locale === defaultLocale && asNeeded ? '' : `/${locale}`
+          const others = config.locales.filter(
+            (other) => other !== locale && !(other === defaultLocale && asNeeded)
+          )
+          const redirects: Redirect[] = []
+          if (others.length > 0) {
+            redirects.push(
+              {
+                source: `${tenant.source}/:other(${alternation(others)})`,
+                ...when,
+                destination: `${tenant.destination}${prefix}` || '/',
+                permanent: false,
+              },
+              {
+                source: `${tenant.source}/:other(${alternation(others)})/:path*`,
+                ...when,
+                destination: `${tenant.destination}${prefix}/:path*`,
+                permanent: false,
+              }
+            )
+          }
+          // The default locale's pages have no prefix: any other path.
+          if (prefix !== '' && asNeeded) {
+            redirects.push(
+              {
+                source: tenant.source || '/',
+                ...when,
+                destination: `${tenant.destination}${prefix}`,
+                permanent: false,
+              },
+              {
+                source: `${tenant.source}/:path((?!${excluded(config, options, where)}).+)`,
+                ...when,
+                destination: `${tenant.destination}${prefix}/:path`,
+                permanent: false,
+              }
+            )
+          }
+          return redirects
+        })
+      )
+    : []
+
+  return [...translated, ...followed, ...shapes.flatMap(({ tenant, where, condition }): Redirect[] => {
     if (config.localePrefix === 'always') {
       return [
         {
@@ -868,5 +1041,5 @@ export const indicatorsRedirects = (
         permanent: true,
       },
     ]
-  })
+  })]
 }

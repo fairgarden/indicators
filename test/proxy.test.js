@@ -94,3 +94,17 @@ test('needs at least one app', () => {
 test('refuses a site with no locales', () => {
   assert.throws(() => createLocaleProxy(createIndicators({ segments: [] })), /no locales/)
 })
+
+test('lets the router’s own requests through, whatever the cookie says', () => {
+  const proxy = createLocaleProxy(indicators)
+  // A prefetch of the English home page from a French page, by a user who
+  // chose French: redirected, it would ask /fr for the English page's
+  // segment. Next takes its own headers off before a proxy runs; the
+  // browser's `Sec-Fetch-Dest` says it is a fetch.
+  assert.ok(passes(proxy(request('/', { cookie: 'locale=fr', 'sec-fetch-dest': 'empty' }))))
+  // A page, in a tab or a frame, is negotiated, and so is a client that
+  // says nothing.
+  assert.equal(proxy(request('/', { cookie: 'locale=fr', 'sec-fetch-dest': 'document' })).status, 307)
+  assert.equal(proxy(request('/', { cookie: 'locale=fr', 'sec-fetch-dest': 'iframe' })).status, 307)
+  assert.equal(proxy(request('/', { cookie: 'locale=fr' })).status, 307)
+})
