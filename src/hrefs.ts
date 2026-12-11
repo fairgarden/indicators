@@ -38,7 +38,13 @@ export const splitLocale = (
   const segment = firstSegment(pathname)
   const locale = config.locales.find((candidate) => candidate === segment)
   if (!locale) return { locale: undefined, pathname }
-  const rest = pathname.slice(locale.length + 1)
+  let rest = pathname.slice(locale.length + 1)
+  // A translated page's internal path names its locale twice,
+  // `/fr/fr/overview`, as a prerendered page's pathname has it. No public
+  // path does, since that one redirects, so the folder comes off too.
+  if (config.pagesTranslated.includes(locale) && firstSegment(rest) === locale) {
+    rest = rest.slice(locale.length + 1)
+  }
   return { locale, pathname: rest === '' ? '/' : rest }
 }
 

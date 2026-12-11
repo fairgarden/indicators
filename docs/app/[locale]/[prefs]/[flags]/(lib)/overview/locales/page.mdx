@@ -30,6 +30,13 @@ Cookie`; the page a default-locale visitor gets is Next's own response, and
 a [cache in front](/overview/paths) has to be told about cookies and headers
 itself.
 
+Only a page is negotiated with: a request whose `Sec-Fetch-Dest` is
+`document` (or that has none, as `curl` and crawlers send). The router's own
+prefetches and navigations to the root follow a link the app made, and a
+link to the root means the default locale, since `Link` puts any other in
+the path; redirected by a French cookie, a prefetch of the English home page
+would ask the French one for its segment, and 404.
+
 The negotiation is small on purpose: ranges in order of weight, an exact
 match first, then the same language — `en-GB` finds `en-US` when that is all
 there is, and `en` finds it too — and `*` or no match means the default.
@@ -65,10 +72,36 @@ choice the user makes is a preference, and only that is kept. The same goes
 for a link that crosses locales without being a choice: `remember={false}`
 keeps it from being taken for one.
 
-The cookie is consulted nowhere but the root — not by the rewrites, not by
-the links — because `/login` has to stay the default locale's page whoever
-asks for it. The locale a user chose lives in the URLs they follow, and that
-is where a shared link keeps it.
+By default the cookie is consulted nowhere but the root — not by the
+rewrites, not by the links — because `/login` has to stay the default
+locale's page whoever asks for it. The locale a user chose lives in the URLs
+they follow, and that is where a shared link keeps it.
+
+## Following the choice everywhere
+
+A choice is a stronger signal than `Accept-Language`, and it outranks it:
+someone showing a page to a friend picks the friend's language, and someone
+who reads a second language may want a page in it. With
+`followLocaleCookie: true`, every page follows the cookie, not only the root:
+an address opened in another locale than the one chosen redirects to the
+chosen one's, so a link shared in English opens in French for someone who
+chose French. The switcher's links are choices too, so a user can always go
+back.
+
+```ts
+createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en', followLocaleCookie: true })
+```
+
+They are redirects, so there is still no proxy on every request, and only
+the browser's own page loads take them (`Sec-Fetch-Dest: document`): the
+router's prefetches and navigations follow the app's links and are left
+alone, as the proxy leaves them at the root.
+
+Away from the root, the browser's language is worth a suggestion rather
+than a redirect: a banner offering the page in it, whose buttons are
+choices. A flag on `accept-language` and a preference on the locale cookie
+put both in the path, so the server renders the banner into the page, with
+no flash and no shift.
 
 ## The default locale's prefix
 
@@ -77,6 +110,53 @@ the URL: `/login`, and `/en/login` redirects to it permanently.
 `'always'` prefixes every locale, and an unprefixed path redirects to the
 default locale instead. The root is left to the proxy either way, and with
 `'always'` the proxy redirects there for the default locale too.
+
+With `'as-needed'` and a tree that is the locale alone, `segments:
+['locale']`, the plugin turns off Next's route prediction
+(`experimental.optimisticRouting`), unless the app sets it. Next predicts a
+page's route tree from the URLs it has seen, segment for segment, and `/fr`
+would teach it that `/guides` is the home page in a locale called `guides`.
+With more segments, or every locale in the URL, no URL teaches it that.
+
+## Translated pages
+
+Pages shared by every locale are written in the default locale's language,
+and their strings translated. A page of prose can also be translated whole:
+list its locale in `pagesTranslated`, and put the page in a folder named
+after the locale, straight below the tree's segments. Put those folders in a
+`(translated)` route group: it adds nothing to the URL, and keeps the
+translations apart from the app's routes.
+
+```
+app/[locale]/[prefs]/[flags]/overview/page.mdx                   every locale, in English
+app/[locale]/[prefs]/[flags]/(translated)/fr/overview/page.mdx   French
+```
+
+```ts
+createIndicators({
+  locales: ['en', 'fr', 'de'],
+  defaultLocale: 'en',
+  pagesTranslated: ['fr'],
+})
+```
+
+`/fr/overview` is served the French page; `/fr/guides`, which has none, the
+shared one, in French. Both stay under the same root layout, with the page's
+locale a root param, so moving between them never reloads the document.
+
+The folder goes into every French request's internal path,
+`/fr/-/-/fr/overview`, and comes off again in Next's `fallback` when no
+route matched: a translated page costs nothing extra, and an untranslated
+one a second routing pass, only in the locales listed. The default locale's
+pages are the shared ones, so it is never listed and never looks.
+
+`/fr/fr/overview` redirects to `/fr/overview`, and `/de/fr/overview`
+matches nothing, so the French pages are only ever served in French. The
+build still renders them for every locale, since the folder has no param to
+generate. With a hard flag, a French user with the flag is served the
+flag's page in French, the flag's page, the French page, and the shared
+page, in that order. A folder named after a locale that `pagesTranslated`
+does not list is an ordinary route, and the plugin says so.
 
 ## Links
 
