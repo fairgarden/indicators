@@ -83,10 +83,16 @@ A choice is a stronger signal than `Accept-Language`, and it outranks it:
 someone showing a page to a friend picks the friend's language, and someone
 who reads a second language may want a page in it. With
 `followLocaleCookie: true`, every page follows the cookie, not only the root:
-an address opened in another locale than the one chosen redirects to the
-chosen one's, so a link shared in English opens in French for someone who
-chose French. The switcher's links are choices too, so a user can always go
-back.
+a page someone arrives at from outside the site, in another locale than the
+one they chose, redirects to the chosen one's. A link shared in English opens
+in French for someone who chose French, and so does a bookmark or an address
+typed in.
+
+A link on the site goes where it points, though: a page load the site's own
+pages started (`Sec-Fetch-Site: same-origin`) is never redirected. The
+switcher's links write the cookie as they are followed, but one opened in a
+new tab, followed before the page hydrated or without scripts does not, and
+redirecting it back to the old locale would leave no way out.
 
 ```ts
 createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en', followLocaleCookie: true })
@@ -95,7 +101,14 @@ createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en', followLocaleCooki
 They are redirects, so there is still no proxy on every request, and only
 the browser's own page loads take them (`Sec-Fetch-Dest: document`): the
 router's prefetches and navigations follow the app's links and are left
-alone, as the proxy leaves them at the root.
+alone, as the proxy leaves them at the root. Browsers send neither header to
+a plain-`http` host other than `localhost`, so there the cookie is never
+followed, which errs on the side of the address.
+
+The redirects depend on a cookie, on pages that are prerendered. Vercel and
+`next start` route before they serve from a cache, so they follow it; a CDN
+of your own that caches those pages in front of Next would serve them
+without following the cookie, unless it varies on it.
 
 Away from the root, the browser's language is worth a suggestion rather
 than a redirect: a banner offering the page in it, whose buttons are
@@ -152,8 +165,17 @@ pages are the shared ones, so it is never listed and never looks.
 
 `/fr/fr/overview` redirects to `/fr/overview`, and `/de/fr/overview`
 matches nothing, so the French pages are only ever served in French. The
-build still renders them for every locale, since the folder has no param to
-generate. With a hard flag, a French user with the flag is served the
+build still prerenders the folder for every locale, since the layouts above
+it generate them all and a folder without a param cannot narrow them. Give
+each folder `translated`'s layout, and the copies in other locales are
+not-found pages instead of full renders:
+
+```tsx
+// app/[locale]/[prefs]/[flags]/(translated)/fr/layout.tsx
+export default indicators.translated('fr')
+```
+
+With a hard flag, a French user with the flag is served the
 flag's page in French, the flag's page, the French page, and the shared
 page, in that order. A folder named after a locale that `pagesTranslated`
 does not list is an ordinary route, and the plugin says so.

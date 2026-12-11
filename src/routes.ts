@@ -950,9 +950,12 @@ export const indicatorsRedirects = (
     ])
   )
 
-  // The locale the user chose, followed on every page they open themselves:
-  // the router's own requests, prefetches and navigations, follow the app's
-  // links and are left alone, as the proxy leaves them at the root.
+  // The locale the user chose, followed on every page they arrive at from
+  // outside the site: a shared link, a bookmark, an address typed in. A page
+  // load the site's own pages started goes where its link points, as the
+  // router's requests do: a link into another locale may be followed before
+  // it can write the cookie, from a new tab, before hydration or without
+  // scripts, and redirecting it back would leave the reader no way out.
   const cookie = config.followLocaleCookie ? config.localeCookie : undefined
   const asNeeded = config.localePrefix === 'as-needed'
   const followed = cookie
@@ -964,7 +967,10 @@ export const indicatorsRedirects = (
               { type: 'cookie' as const, key: cookie, value: escapeRegExp(locale) },
               { type: 'header' as const, key: 'sec-fetch-dest', value: '(?:document|iframe)' },
             ],
-            ...(condition.missing ? { missing: condition.missing } : {}),
+            missing: [
+              ...(condition.missing ?? []),
+              { type: 'header' as const, key: 'sec-fetch-site', value: 'same-origin' },
+            ],
           }
           // Its pages' prefix: none for the default, as needed.
           const prefix = locale === defaultLocale && asNeeded ? '' : `/${locale}`

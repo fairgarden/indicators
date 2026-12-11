@@ -15,8 +15,14 @@ const { checkCustomRoutes } = require('next/dist/lib/load-custom-routes')
 const follower = (config) => {
   const redirects = indicatorsRedirects(normalizeConfig(config))
   checkCustomRoutes(redirects, 'redirect')
-  return (pathname, { cookie, dest = 'document', host = 'example.org' } = {}) => {
-    const headers = { host, ...(cookie ? { cookie: `locale=${cookie}` } : {}), ...(dest ? { 'sec-fetch-dest': dest } : {}) }
+  // A page load from outside the site, by default: an address typed in.
+  return (pathname, { cookie, dest = 'document', site = 'none', host = 'example.org' } = {}) => {
+    const headers = {
+      host,
+      ...(cookie ? { cookie: `locale=${cookie}` } : {}),
+      ...(dest ? { 'sec-fetch-dest': dest } : {}),
+      ...(site ? { 'sec-fetch-site': site } : {}),
+    }
     const seen = []
     let current = pathname
     for (let hops = 0; hops < 5; hops++) {
@@ -95,4 +101,14 @@ test('with tenants, on a tenant’s own domain and on a preview host', () => {
   assert.equal(tenants('/guides', { cookie: 'fr', host: 'acme.org' }), '/fr/guides')
   assert.equal(tenants('/acme.org/guides', { cookie: 'fr', host: 'localhost' }), '/acme.org/fr/guides')
   assert.equal(tenants('/acme.org/fr/guides', { cookie: 'en', host: 'localhost' }), '/acme.org/guides')
+})
+
+test('a page load the site itself started goes where its link points', () => {
+  // A link into English, opened in a new tab or before it could write the
+  // cookie: the reader is switching, not arriving.
+  assert.equal(follow('/guides', { cookie: 'fr', site: 'same-origin' }), undefined)
+  assert.equal(follow('/fr/guides', { cookie: 'en', site: 'same-origin' }), undefined)
+  // Arriving from anywhere else is followed.
+  assert.equal(follow('/guides', { cookie: 'fr', site: 'cross-site' }), '/fr/guides')
+  assert.equal(follow('/guides', { cookie: 'fr', site: 'same-site' }), '/fr/guides')
 })

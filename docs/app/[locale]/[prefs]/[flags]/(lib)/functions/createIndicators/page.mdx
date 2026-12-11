@@ -45,7 +45,7 @@ and not a request. The generic is `const`, so the types of `read`,
 | `defaultLocale` | — | the one served when the path names none; must be listed, and is given only with `locales` |
 | `localePrefix` | `'as-needed'` | `'always'` prefixes the default locale too. See [Locales](/overview/locales) |
 | `localeCookie` | `'locale'` | the cookie a chosen locale is remembered in, read by the proxy at the root; `false` for none |
-| `followLocaleCookie` | `false` | follow the cookie on every page: a page opened in another locale than the one chosen redirects to it. See [Following the choice everywhere](/overview/locales#following-the-choice-everywhere) |
+| `followLocaleCookie` | `false` | follow the cookie on every page: a page someone arrives at from outside the site, in another locale than the one chosen, redirects to it. See [Following the choice everywhere](/overview/locales#following-the-choice-everywhere) |
 | `pagesTranslated` | `[]` | locales whose pages may have a translation in a folder named after them, `app/[locale]/fr/…`. See [Locales](/overview/locales#translated-pages) |
 | `prefs` | `{}` | choices the user made, keyed by the name that goes in the path |
 | `flags` | `{}` | facts about the request, likewise |
@@ -104,6 +104,7 @@ config and a few facts:
 | --- | --- |
 | `config` | the config with defaults filled in and indicators sorted by key |
 | `segments` | the segments the tree has, in path order |
+| `translated(locale)` | the layout of a translated folder: its pages in their own locale, and a not-found page in any other, so the copies the build prerenders for other locales cost almost nothing. See [Translated pages](/overview/locales#translated-pages) |
 | `stylesheets()` | one per stylesheet indicator: its key, kind, `href` and whether it is `global`. `<Stylesheets>` renders them |
 | `locales`, `defaultLocale` | as given, typed to the literals |
 | `isLocale(value)` | a type guard for a supported locale |

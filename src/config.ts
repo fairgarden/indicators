@@ -178,15 +178,20 @@ export interface IndicatorsConfig {
    */
   localeCookie?: string | false
   /**
-   * Follow the locale cookie on every page, not only the root: a page opened
-   * in another locale than the one the user chose redirects to that one's.
-   * A link shared in English opens in French for someone who chose French.
+   * Follow the locale cookie on every page, not only the root: a page someone
+   * arrives at from outside the site, in another locale than the one they
+   * chose, redirects to that one's. A link shared in English opens in French
+   * for someone who chose French.
    *
    * A choice is a stronger signal than `Accept-Language`, which only ever
    * decides the root: elsewhere a browser's language is worth a suggestion,
    * such as a banner offering the page in it, and following that suggestion
-   * is a choice. Only the browser's own page loads redirect (`Sec-Fetch-Dest`
-   * `document`); the router's requests are left alone. Defaults to false.
+   * is a choice. Only page loads from outside redirect (`Sec-Fetch-Dest`
+   * `document`, `Sec-Fetch-Site` not `same-origin`): a link on the site goes
+   * where it points, even opened in a new tab or before it could write the
+   * cookie, and the router's requests are left alone. Browsers send neither
+   * header to a plain-`http` host other than `localhost`, where the cookie is
+   * never followed. Defaults to false.
    */
   followLocaleCookie?: boolean
   /**
