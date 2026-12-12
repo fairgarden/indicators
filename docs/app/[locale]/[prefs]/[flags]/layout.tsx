@@ -25,7 +25,7 @@ export const generateStaticParams = indicators.generateStaticParams
  * layout; the demos' own widgets are styled in globals.css.
  */
 export default indicators.layout(({ children, locale, prefs }) => (
-  <html lang={locale} data-theme={prefs.theme}>
+  <html lang={locale} data-theme={prefs.theme} data-scroll-behavior="smooth">
     <head>
       <Stylesheets indicators={indicators} />
     </head>
