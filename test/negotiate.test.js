@@ -50,3 +50,11 @@ test('returns the default for a wildcard, a header it cannot match, or none', ()
   assert.equal(negotiateLocale(null, locales, 'en'), 'en')
   assert.equal(negotiateLocale('', locales, 'en'), 'en')
 })
+
+test('finds the locale in the script a region reads, of two in one language', () => {
+  const chinese = ['en', 'zh-Hans', 'zh-Hant']
+  assert.equal(negotiateLocale('zh-TW', chinese, 'en'), 'zh-Hant')
+  assert.equal(negotiateLocale('zh-HK,en;q=0.5', chinese, 'en'), 'zh-Hant')
+  assert.equal(negotiateLocale('zh-CN', chinese, 'en'), 'zh-Hans')
+  assert.equal(negotiateLocale('zh', chinese, 'en'), 'zh-Hans')
+})

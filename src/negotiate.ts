@@ -4,8 +4,10 @@
  * Deliberately small. The header is a list of language ranges with weights;
  * this takes them in order of weight and returns the first supported locale
  * that matches — exactly first, then by language alone, so `en-GB` finds
- * `en-US` when that is all there is, and `en` finds it too. Nothing more
- * elaborate is needed to choose among the handful of locales an app ships.
+ * `en-US` when that is all there is, and `en` finds it too. Among several of
+ * one language, the one in the script the range is written in: `zh-TW` finds
+ * `zh-Hant` rather than `zh-Hans`. Nothing more elaborate is needed to choose
+ * among the handful of locales an app ships.
  */
 
 export interface LanguageRange {
@@ -44,6 +46,15 @@ export const parseAcceptLanguage = (header: string | null | undefined): Language
 
 const language = (tag: string): string => tag.split('-')[0]!.toLowerCase()
 
+/** The script a tag is usually written in: `Hant` for `zh-TW`; undefined for a tag `Intl` refuses. */
+const script = (tag: string): string | undefined => {
+  try {
+    return new Intl.Locale(tag).maximize().script
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * The supported locale a header asks for, or the default when none matches.
  *
@@ -64,8 +75,14 @@ export const negotiateLocale = (
     const candidates = locales.filter((locale) => language(locale) === wanted)
     if (candidates.length === 0) continue
 
-    // The bare language when it is offered, otherwise the first region of it.
-    return candidates.find((locale) => locale.toLowerCase() === wanted) ?? candidates[0]!
+    // The bare language when it is offered, otherwise the first that reads
+    // the same: one in the range's own script, then whichever comes first.
+    const written = script(tag)
+    return (
+      candidates.find((locale) => locale.toLowerCase() === wanted) ??
+      candidates.find((locale) => script(locale) === written) ??
+      candidates[0]!
+    )
   }
 
   return defaultLocale

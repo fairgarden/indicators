@@ -7,6 +7,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type MouseEvent,
 } from 'react'
@@ -106,6 +107,12 @@ export interface Navigation<C extends IndicatorsConfig> {
    */
   useSetLocale: () => (locale: Locale<C>) => void
   /**
+   * The locale the user chose, from the locale cookie, whatever locale the
+   * page is in: `null` when they never chose one, so a page can ask.
+   * Undefined on the server and while hydrating, where nobody can say yet.
+   */
+  useChosenLocale: () => Locale<C> | null | undefined
+  /**
    * The tenant, locale, preferences and flags the page was rendered for.
    * Outside the tenant tree — a preview's root, a global not-found page —
    * there is no tenant, and `tenant` is undefined.
@@ -175,16 +182,65 @@ const reloadStylesheet = (key: string): void => {
   last.after(fresh)
 }
 
+const PROBE = 'indicators_probe'
+
+/** The site of each host asked about, since asking writes a cookie. */
+const sites = new Map<string, string | undefined>()
+
+/**
+ * The domain a cookie has to name to reach the whole site: the widest one the
+ * browser lets this page set, which is its registrable domain. Only the
+ * browser knows which domains are public suffixes, and a list of them is too
+ * much to ship, so this asks it: `co.uk` is refused and `acme.co.uk` is not.
+ * Undefined where there is none to name, as on `localhost` or an IP address.
+ * The server works it out in `cookies.ts`.
+ */
+const siteDomain = (): string | undefined => {
+  if (typeof location === 'undefined') return undefined
+  const { hostname } = location
+  if (sites.has(hostname)) return sites.get(hostname)
+  let found: string | undefined
+  const labels = hostname.split('.')
+  if (!/^[\d.]+$/.test(hostname) && !hostname.includes(':')) {
+    // From two labels up: one alone is a top-level domain.
+    for (let count = 2; count <= labels.length && found === undefined; count++) {
+      const domain = labels.slice(-count).join('.')
+      document.cookie = `${PROBE}=1; Domain=${domain}; Path=/; SameSite=Lax`
+      if (readCookie(PROBE) === undefined) continue
+      document.cookie = `${PROBE}=; Domain=${domain}; Path=/; Max-Age=0; SameSite=Lax`
+      found = domain
+    }
+  }
+  sites.set(hostname, found)
+  return found
+}
+
+/** What to call when this page writes a cookie: the hooks that read one. */
+const cookieListeners = new Set<() => void>()
+const onCookieWritten = (listener: () => void): (() => void) => {
+  cookieListeners.add(listener)
+  return () => cookieListeners.delete(listener)
+}
+
 const writeCookie = (
   name: string,
   value: string | undefined,
   maxAge: number,
-  path: string
+  path: string,
+  reach: 'host' | 'site'
 ): void => {
   if (typeof document === 'undefined') return
   const secure = typeof location !== 'undefined' && location.protocol === 'https:' ? '; Secure' : ''
+  const domain = reach === 'site' ? siteDomain() : undefined
+  if (domain !== undefined) {
+    // One written for this host alone, before the app shared its cookies,
+    // would be sent beside the new one, and win.
+    document.cookie = `${name}=; Path=${path}; Max-Age=0; SameSite=Lax${secure}`
+  }
   const age = value === undefined ? 0 : maxAge
-  document.cookie = `${name}=${value === undefined ? '' : encodeURIComponent(value)}; Path=${path}; Max-Age=${age}; SameSite=Lax${secure}`
+  const on = domain === undefined ? '' : `; Domain=${domain}`
+  document.cookie = `${name}=${value === undefined ? '' : encodeURIComponent(value)}${on}; Path=${path}; Max-Age=${age}; SameSite=Lax${secure}`
+  for (const listener of cookieListeners) listener()
 }
 
 export const createNavigation = <C extends IndicatorsConfig>(
@@ -234,8 +290,15 @@ export const createNavigation = <C extends IndicatorsConfig>(
 
   /** Record a locale the user chose, when the config keeps a cookie for it. */
   const rememberLocale = (locale: Locale<C>): void => {
-    if (config.localeCookie) writeCookie(config.localeCookie, locale, ONE_YEAR, cookiePath)
+    if (config.localeCookie) writeCookie(config.localeCookie, locale, ONE_YEAR, cookiePath, config.cookieDomain)
   }
+
+  const chosenLocale = (): Locale<C> | null => {
+    const chosen = config.localeCookie ? readCookie(config.localeCookie) : undefined
+    return indicators.isLocale(chosen) ? chosen : null
+  }
+  const useChosenLocale = (): Locale<C> | null | undefined =>
+    useSyncExternalStore<Locale<C> | null | undefined>(onCookieWritten, chosenLocale, () => undefined)
 
   const Link = ({ href, locale, remember = true, onClick, ...props }: LinkProps<C>) => {
     const toHref = useHref()
@@ -307,7 +370,13 @@ export const createNavigation = <C extends IndicatorsConfig>(
             `usePref(${JSON.stringify(key)}): only a cookie-backed preference can be set from the client.`
           )
         }
-        writeCookie(indicator.source.key, value as string | undefined, indicator.maxAge, cookiePath)
+        writeCookie(
+          indicator.source.key,
+          value as string | undefined,
+          indicator.maxAge,
+          cookiePath,
+          config.cookieDomain
+        )
         if (sheet) {
           setFromCookie(value as string | undefined)
           reloadStylesheet(sheet.key)
@@ -324,7 +393,7 @@ export const createNavigation = <C extends IndicatorsConfig>(
     return [current as PrefValue<C, K> | undefined, set]
   }
 
-  return { Link, useLocale, useSetLocale, useIndicators, useHref, usePref }
+  return { Link, useLocale, useSetLocale, useChosenLocale, useIndicators, useHref, usePref }
 }
 
 /** Just the `Link`, for an app that wants nothing else from `createNavigation`. */

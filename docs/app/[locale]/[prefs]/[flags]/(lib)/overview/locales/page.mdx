@@ -110,6 +110,24 @@ The redirects depend on a cookie, on pages that are prerendered. Vercel and
 of your own that caches those pages in front of Next would serve them
 without following the cookie, unless it varies on it.
 
+## Sharing a choice
+
+A cookie reaches the host it was written on. With `cookieDomain: 'site'` it
+names the site's registrable domain instead, so a language or a theme chosen
+on `id.example.org` holds on `example.org` and every subdomain of it:
+
+```ts
+createIndicators({ locales: ['en', 'fr'], defaultLocale: 'en', cookieDomain: 'site' })
+```
+
+In the browser the hooks find that domain by asking for the widest one the
+browser allows, so a public suffix such as `co.uk` or `vercel.app` is never
+shared; a server finds it with
+[`preferenceCookies`](/functions/helpers#cookies-from-a-server). On
+`localhost` or an IP address the cookie stays with the host. Apps on one site
+share a choice only if they use the same cookie names and all set this.
+Tenants that are subdomains of one domain are one site, and share it too.
+
 Away from the root, the browser's language is worth a suggestion rather
 than a redirect: a banner offering the page in it, whose buttons are
 choices. A flag on `accept-language` and a preference on the locale cookie

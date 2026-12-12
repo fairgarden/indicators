@@ -46,6 +46,7 @@ and not a request. The generic is `const`, so the types of `read`,
 | `localePrefix` | `'as-needed'` | `'always'` prefixes the default locale too. See [Locales](/overview/locales) |
 | `localeCookie` | `'locale'` | the cookie a chosen locale is remembered in, read by the proxy at the root; `false` for none |
 | `followLocaleCookie` | `false` | follow the cookie on every page: a page someone arrives at from outside the site, in another locale than the one chosen, redirects to it. See [Following the choice everywhere](/overview/locales#following-the-choice-everywhere) |
+| `cookieDomain` | `'host'` | how far the cookies written for a locale or a preference reach: `'site'` shares them with the whole registrable domain. See [Sharing a choice](/overview/locales#sharing-a-choice) |
 | `pagesTranslated` | `[]` | locales whose pages may have a translation in a folder named after them, `app/[locale]/fr/…`. See [Locales](/overview/locales#translated-pages) |
 | `prefs` | `{}` | choices the user made, keyed by the name that goes in the path |
 | `flags` | `{}` | facts about the request, likewise |
