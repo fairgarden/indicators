@@ -10,7 +10,10 @@ import { Link } from './lib/link'
  * which only its Code Block can render. Exported so the demo pages, which
  * are TSX, set their text with the same components.
  */
-export const mdxComponents = createMdxComponents({ Link })
+export const mdxComponents = createMdxComponents({
+  Link,
+  externalLabel: '(external site)',
+})
 
 export function useMDXComponents(components: MDXComponents): MDXComponents {
   return { ...components, ...mdxComponents }
