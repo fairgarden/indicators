@@ -31,6 +31,10 @@
     "./proxy": {
       "types": "./dist/locale-proxy.d.ts",
       "default": "./dist/locale-proxy.js"
+    },
+    "./cookies": {
+      "types": "./dist/cookies.d.ts",
+      "default": "./dist/cookies.js"
     }
   },
   "files": [
@@ -46,6 +50,9 @@
     "changelog": "fg-dist changelog",
     "dist": "fg-dist",
     "next-version": "fg-dist next-version"
+  },
+  "dependencies": {
+    "tldts": "^7.6.0"
   },
   "devDependencies": {
     "@fairgarden/distribution": "^0.1.0-alpha.7",

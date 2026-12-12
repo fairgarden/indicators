@@ -83,3 +83,33 @@ for feeding them to Next's `checkCustomRoutes` in a test.
 `TENANT_EXCLUDED` is `['_next']`, `PREVIEW_HOSTS` is `['localhost',
 '*.localhost', '127.0.0.1', '[::1]', '*.vercel.app']`, `TENANT_MARKERS` is
 `{ host: 'host~', path: 'path~' }`, and `TENANT_ENV` is `'FG_TENANT'`.
+
+## Cookies from a server
+
+```ts
+import { preferenceCookies, serializeCookie, siteDomain } from '@fairgarden/indicators/cookies'
+
+preferenceCookies(indicators, chosen: { locale?, prefs? }, { url, cookiePath? }): PreferenceCookie[]
+serializeCookie(cookie: PreferenceCookie): string
+siteDomain(hostname: string): string | undefined
+```
+
+The cookies `Link`, `useSetLocale` and `usePref` write, for a server to write:
+after signing someone in, when it has just learnt what they prefer.
+
+```ts
+for (const cookie of preferenceCookies(indicators, { locale: claims.locale }, { url: request.url })) {
+  response.headers.append('set-cookie', serializeCookie(cookie))
+}
+```
+
+A locale or a value the config does not list is left out, so a claim from
+another service can be handed over as it is and never adds a variant. `null`
+forgets one. For a whole site each follows a cookie that expires one of its
+name on this host alone, left from before the app shared them, so append them in
+order; a setter that keeps one for each name, as Next's `cookies()` does, keeps
+only the last. `siteDomain` is the registrable domain the cookies name with
+[`cookieDomain: 'site'`](/overview/locales#sharing-a-choice).
+
+This is an entry of its own because it carries the public suffix list. Import
+it on the server only; the hooks ask the browser instead.

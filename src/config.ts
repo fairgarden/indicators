@@ -195,6 +195,17 @@ export interface IndicatorsConfig {
    */
   followLocaleCookie?: boolean
   /**
+   * How far a cookie this app writes, for the locale or a preference, reaches.
+   * `host`, the default: the host it was written on alone. `site`: the whole
+   * site, its registrable domain and every subdomain, so a language chosen on
+   * `id.example.org` holds on `example.org` and `events.example.org` too.
+   *
+   * A public suffix is never shared: on `my-app.vercel.app` the site is that
+   * host, and the same goes for `localhost` and an IP address. Tenants that
+   * are subdomains of one domain are one site, and share what is chosen.
+   */
+  cookieDomain?: 'host' | 'site'
+  /**
    * Locales whose pages may have a translation of their own, apart from the
    * shared pages under `[locale]`: a folder named after the locale, directly
    * below the last indicator segment, holds the pages translated into it. A
@@ -321,6 +332,8 @@ export interface NormalizedConfig {
   localeCookie: string | undefined
   /** Whether every page redirects to the locale in the cookie, not only the root. */
   followLocaleCookie: boolean
+  /** Whether the cookies reach the host alone, or its whole site. */
+  cookieDomain: 'host' | 'site'
   /** Locales with a folder of translated pages; never the default. Empty by default. */
   pagesTranslated: string[]
   /** Sorted by key, which is the order they take in the path. */
@@ -734,6 +747,10 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
     throw new Error('followLocaleCookie follows the locale cookie, and there is none: give localeCookie a name, and locales.')
   }
 
+  if (config.cookieDomain !== undefined && config.cookieDomain !== 'host' && config.cookieDomain !== 'site') {
+    throw new Error('cookieDomain must be "host" or "site".')
+  }
+
   const wanted = [
     ...(config.segments ?? [
       ...(tenant ? ['tenant'] : []),
@@ -838,6 +855,7 @@ export const normalizeConfig = (config: IndicatorsConfig): NormalizedConfig => {
     localePrefix: config.localePrefix ?? 'as-needed',
     localeCookie,
     followLocaleCookie: config.followLocaleCookie ?? false,
+    cookieDomain: config.cookieDomain ?? 'host',
     pagesTranslated,
     prefs: prefs.segment,
     flags: flags.segment,

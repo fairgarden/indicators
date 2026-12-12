@@ -97,6 +97,18 @@ the path is stripped and put back the same way. To move a
 user into a locale without recording a choice, build the href with
 `useHref` and push it yourself.
 
+## `useChosenLocale`
+
+```tsx
+const chosen = useChosenLocale()
+if (chosen === null) return <AskForLanguage />
+```
+
+The locale the user chose, from the [locale cookie](/overview/locales),
+whatever locale the page is in. `null` means they never chose one, so a page
+can ask. It is `undefined` on the server and while hydrating, where nobody can
+say yet, and it follows a choice made on the page.
+
 ## `useIndicators` and `useLocale`
 
 ```tsx
@@ -121,7 +133,9 @@ setTheme(undefined)   // clears it
 ```
 
 Writes the cookie the preference is read from — `Path=/`, `SameSite=Lax`,
-`Secure` on https, `Max-Age` from the indicator's `maxAge` — and refreshes
+`Secure` on https, `Max-Age` from the indicator's `maxAge`, and the whole
+site's `Domain` with [`cookieDomain: 'site'`](/overview/locales#sharing-a-choice)
+— and refreshes
 the route, so the next render is the variant the cookie now selects. Only a
 cookie-backed preference can be set this way; the setter throws for any
 other.

@@ -88,6 +88,7 @@ pnpm add @fairgarden/indicators
 | `@fairgarden/indicators/withFairGardenIndicators` | `next.config.ts` |
 | `@fairgarden/indicators/link` | a client module exporting the app's `Link` and hooks |
 | `@fairgarden/indicators/proxy` | `proxy.ts` |
+| `@fairgarden/indicators/cookies` | a server writing the cookies itself |
 
 Mounting several apps into one deployment is a separate concern, handled by
 `@fairgarden/monolith`; the docs cover how the two fit.
