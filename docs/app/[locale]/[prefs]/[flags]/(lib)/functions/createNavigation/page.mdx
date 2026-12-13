@@ -140,6 +140,26 @@ the route, so the next render is the variant the cookie now selects. Only a
 cookie-backed preference can be set this way; the setter throws for any
 other.
 
+The matching variant is another copy of the page, layout and all, so it
+replaces this one, and what someone has typed in it goes too. Where the page
+can show the preference by itself, as a theme is one attribute on `<html>`,
+pass `refresh: false`. Setting it then only writes the cookie, and the value
+is the cookie's, in every component that asks for it this way:
+
+```tsx
+const [theme, setTheme] = usePref('theme', { refresh: false })
+
+useLayoutEffect(() => {
+  if (theme) document.documentElement.dataset.theme = theme
+  else delete document.documentElement.dataset.theme
+}, [theme])
+```
+
+Put that in the layout's chrome, so it runs on every page: the router may go
+back to a copy made before the choice. What the server has rendered from the
+preference, beyond what the page shows itself, is as it was until the next
+page it renders.
+
 For a preference expressed through a [stylesheet](/overview/stylesheets),
 setting fetches that stylesheet again instead of refreshing, and the value
 is read from the cookie after mounting, so it is `undefined` on the server
