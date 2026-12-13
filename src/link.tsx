@@ -133,9 +133,15 @@ export interface Navigation<C extends IndicatorsConfig> {
    * A preference in the path is known on the server and on the first
    * render. One expressed through a stylesheet is read from the cookie
    * after mounting, so it is `undefined` on the server and until then.
+   *
+   * With `refresh: false`, setting one in the path only writes the cookie,
+   * and the value is the cookie's: for one the page can show by itself, such
+   * as a theme on `<html>`. The matching variant is another copy of the page,
+   * which replaces this one along with what someone has typed in it.
    */
   usePref: <K extends PrefKey<C>>(
-    key: K
+    key: K,
+    options?: { refresh?: boolean }
   ) => [PrefValue<C, K> | undefined, (value: PrefValue<C, K> | undefined) => void]
 }
 
@@ -347,7 +353,8 @@ export const createNavigation = <C extends IndicatorsConfig>(
   }
 
   const usePref = <K extends PrefKey<C>>(
-    key: K
+    key: K,
+    { refresh = true }: { refresh?: boolean } = {}
   ): [PrefValue<C, K> | undefined, (value: PrefValue<C, K> | undefined) => void] => {
     const { prefs } = useIndicators()
     const router = useRouter()
@@ -362,6 +369,14 @@ export const createNavigation = <C extends IndicatorsConfig>(
     useEffect(() => {
       if (sheet) setFromCookie(nameOf(sheet.values, readCookie(sheet.source.key)))
     }, [sheet])
+
+    const inParams = (prefs as Record<string, string | undefined>)[key]
+    // The cookie chose the variant, so they start the same, and only a choice made here parts them.
+    const chosen = useSyncExternalStore(
+      onCookieWritten,
+      () => (inPath?.source.type === 'cookie' ? nameOf(inPath.values, readCookie(inPath.source.key)) : inParams),
+      () => inParams
+    )
 
     const set = useCallback(
       (value: PrefValue<C, K> | undefined) => {
@@ -380,16 +395,14 @@ export const createNavigation = <C extends IndicatorsConfig>(
         if (sheet) {
           setFromCookie(value as string | undefined)
           reloadStylesheet(sheet.key)
-        } else {
+        } else if (refresh) {
           router.refresh()
         }
       },
-      [indicator, sheet, key, router]
+      [indicator, sheet, key, refresh, router]
     )
 
-    const current = sheet
-      ? fromCookie
-      : (prefs as Record<string, string | undefined>)[key]
+    const current = sheet ? fromCookie : refresh ? inParams : chosen
     return [current as PrefValue<C, K> | undefined, set]
   }
 

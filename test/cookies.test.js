@@ -2,6 +2,7 @@
 // and the ones Link, useSetLocale and usePref write in the browser.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime.js'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { preferenceCookies, serializeCookie, siteDomain } from '../dist/cookies.js'
@@ -116,6 +117,26 @@ test('whether a locale was ever chosen is nobody’s to say on the server', () =
   }
   renderToStaticMarkup(createElement(Probe))
   assert.equal(seen, undefined)
+})
+
+test('a preference refreshes the route, or only writes its cookie', () => {
+  const { usePref } = createNavigation(site)
+  let refreshed = 0
+  const choose = (value, options) => {
+    const Probe = () => {
+      usePref('theme', options)[1](value)
+      return null
+    }
+    const router = { refresh: () => (refreshed += 1) }
+    renderToStaticMarkup(createElement(AppRouterContext.Provider, { value: router }, createElement(Probe)))
+  }
+  const { jar } = browser('id.acme.org', ['org'])
+  choose('dark')
+  assert.deepEqual([jar.get('theme@acme.org').value, refreshed], ['dark', 1])
+  choose('light', { refresh: false })
+  assert.deepEqual([jar.get('theme@acme.org').value, refreshed], ['light', 1])
+  choose(undefined, { refresh: false })
+  assert.deepEqual([jar.size, refreshed], [0, 1])
 })
 
 test('cookieDomain is host or site', () => {
