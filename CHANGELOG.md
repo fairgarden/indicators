@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.1.0-alpha.4
+
 ## 0.1.0-alpha.3
 
 - Add `usePref(key, { refresh: false })`, which writes a preference's cookie and leaves the page as it is: for one the page shows by itself, such as a theme on `<html>`, so choosing it loses nothing someone has typed. The value is then the cookie's ([#17](https://github.com/fairgarden/indicators/pull/17))
